@@ -78,7 +78,7 @@ extern struct tend_desc *tend;  /* chain of tended descriptors */
 extern int num_cpu_cores;
 
 #ifdef Concurrent
-extern pthread_mutex_t **mutexes;
+extern pthread_mutex_t **mutexes[MutexChunks];
 extern AtomicWord nmutexes;
 extern word maxmutexes;
 
@@ -385,7 +385,6 @@ extern wfont *start_font, *end_font, *curr_font;
 #ifdef PosixFns
 extern struct descrip posix_lock, posix_timeval, posix_stat, posix_message,
   posix_passwd, posix_group, posix_servent, posix_hostent, posix_rusage;
-extern dptr timeval_constr;
 #endif                                  /* PosixFns */
 
 #ifdef Messaging
