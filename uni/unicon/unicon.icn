@@ -160,12 +160,18 @@ procedure iconc_linkref_resolve(srcfname, ref)
       }
 
    #
-   # try the raw ref .icn next
+   # try the raw ref .icn next.  The interpreter links a ref.u here before
+   # the library's, and never a lone ref.icn, so a local ref.icn without
+   # its ref.u loses to a library ref.icn of the same name, as in a
+   # directory with a program called sort.icn that links the library's sort.
    #
    if f := open(ref || ".icn") then {
       close(f)
-      put(rslt, ref || ".icn")
-      return rslt
+      if not (comps[1] == "" & not (close(open(ref || ".u"))) &
+              (close(open((!lpaths | !ipaths) || sep || ref || ".icn")))) then {
+         put(rslt, ref || ".icn")
+         return rslt
+         }
       }
 
    if not (comps[1] == "") then {
@@ -202,8 +208,12 @@ procedure iconc_linkref_resolve(srcfname, ref)
    path := comps[1] || sep
    if f := open(path || base || ".icn") then {
       close(f)
-      put(rslt, (path || base || ".icn"))
-      return rslt
+      # as above, a library ref.icn wins over a lone ref.icn
+      if (close(open(path || base || ".u"))) |
+            not (close(open((!lpaths | !ipaths) || sep || ref || ".icn"))) then {
+         put(rslt, (path || base || ".icn"))
+         return rslt
+         }
       }
 
    #
@@ -828,7 +838,7 @@ procedure unicon(argv)
       # transform idol output for iconc
       every k := 1 to *tmpfnames do
          cfy(tmpfnames[k], (tmpfnames[k] || "-iconc"));
-      cmd := (getenv("ICONC")|"iconc") || " "
+      cmd := selecticonc() || " "
       cmd ||:= \icontopt
       if \iconc_fd & (not find("-fd", icontopt)) then cmd ||:= " -fd "
       if /no_iconc_fs & (not find("-fs", icontopt)) then cmd ||:= " -fs "
@@ -1033,6 +1043,27 @@ procedure moveto(src, dest)
    close(f2)
    remove(src) | write(&errout, src, " - src not removed.")
    return
+end
+
+# find the iconc to use. An ICONC variable overrides defaults.
+# Prefer uniconc (built with --enable-uniconx) next to this unicon,
+# so that Icon's iconc on the PATH is never picked up by mistake.
+procedure selecticonc()
+local cmd, exe
+   if cmd := getenv("ICONC") then return cmd
+   cmd := ((&features ? (="Binaries at " & tab(0))) |
+           (&progname ? tab(find("unicon"))) | "")
+   if &features=="MS Windows NT" then {
+      exe := ".exe"
+      if (cmd ~== "") & (not (cmd[-1] == "\\")) then cmd ||:= "\\"
+      }
+   else {
+      exe := ""
+      if (cmd ~== "") & (not (cmd[-1] == "/")) then cmd ||:= "/"
+      }
+   if stat(cmd || "uniconc" || exe) then return quotes(cmd || "uniconc" || exe)
+   if stat(cmd || "iconc" || exe) then return quotes(cmd || "iconc" || exe)
+   return "iconc"
 end
 
 # find the icont to use. An ICONT variable overrides defaults.
