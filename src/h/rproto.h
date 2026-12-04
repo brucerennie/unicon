@@ -244,6 +244,12 @@ void            env_int (char *name,word *variable,int non_neg, uword limit);
 int             equiv           (dptr dp1,dptr dp2);
 int             err             (void);
 void            err_msg         (int n, dptr v);
+#if COMPILER
+void            err_op          (int n, dptr v, char *opname, int opkind,
+                                 int nargs, dptr args);
+void            optrace         (FILE *f, char *opname, int opkind,
+                                 int nargs, dptr args);
+#endif                                  /* COMPILER */
 void            error           (char *s1, char *s2);
 #if __clang__ || __GNUC__
 /* Stop clang and gcc from warning "control may reach end of non-void function" when calling this function */
@@ -1138,7 +1144,12 @@ int unix_tty_set_raw            (int fd, int raw);
    void atrace                  (dptr dp);
    void ctrace                  (dptr dp, int nargs, dptr arg);
    void failtrace               (dptr dp);
+#ifdef Concurrent
+   int  invoke                  (int nargs, dptr *cargs, int *n,
+                                 struct threadstate *curtstate);
+#else                                   /* Concurrent */
    int  invoke                  (int nargs, dptr *cargs, int *n);
+#endif                                  /* Concurrent */
    void rtrace                  (dptr dp, dptr rval);
    void strace                  (dptr dp, dptr rval);
    void tracebk                 (struct pf_marker *lcl_pfp, dptr argp, FILE *fd);
@@ -1219,6 +1230,8 @@ void init_threadheap(struct threadstate *ts, word blksiz, word strsiz,
                         struct progstate *newp);
 #endif                                  /* COMPILER */
 int alcce_queues(struct b_coexpr *ep);
+int ce_queues(struct b_coexpr *ep);
+void ce_noqueues(struct b_coexpr *ep);
 struct region *swap2publicheap(struct region * curr_private,
                                struct region * curr_public,
                                struct region ** p_public);
