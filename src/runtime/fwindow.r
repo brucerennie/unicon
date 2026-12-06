@@ -447,13 +447,12 @@ function{0,1} CopyArea(argv[argc]) /* w,w2,x,y,width,height,x2,y2 */
         warg++;
       }
 
-      if (argc-warg<4) /* should have at least 4 int values */
-         runerr(146);
-
       /*
        * This is the: "w2 is a destination texture" case.
        */
       if (dest_is_texture) {
+         if (argc-warg<4) /* should have at least 4 int values */
+            runerr(146);
          base=warg;
          if (dest_texhandle >= w2->context->display->ntextures) runerr(102,argv[base]);
          if (!cnv:C_integer(argv[base]  , x)) runerr(102, argv[base]);
@@ -2903,7 +2902,11 @@ function{1} WFlush(argv[argc])
       wbp w;
       int warg = 0;
       OptWindow(w);
+#ifdef SDLGraphics
+      sdl_wflush(w);                    /* wflush() may skip the present */
+#else                                   /* SDLGraphics */
       wflush(w);
+#endif                                  /* SDLGraphics */
       ReturnWindow;
       }
 end
@@ -2980,7 +2983,11 @@ function{0,1} WriteImage(argv[argc])
       }
 end
 
-#ifdef MSWindows
+#if defined(MSWindows) || defined(SDLWindows)
+
+#if defined(SDLWindows) && !defined(MSWindows)
+#passthru #include <shellapi.h>
+#endif                                  /* SDLWindows && !MSWindows */
 
 "WinAssociate(ext) - return the application associated with an extension"
 
@@ -3011,6 +3018,11 @@ function{0,1} WinAssociate(ext)
       return string(l, s);
       }
 end
+#else                                   /* MSWindows || SDLWindows */
+MissingFunc1(WinAssociate)
+#endif                                  /* MSWindows || SDLWindows */
+
+#ifdef MSWindows
 
 "WinPlayMedia(w,x[]) - play a multimedia resource"
 
@@ -3666,8 +3678,7 @@ function{0,1} WinSaveDialog(argv[argc])
       return result;
       }
 end
-#else
-MissingFunc1(WinAssociate)
+#else                                   /* MSWindows */
 MissingFuncV(WinPlayMedia)
 MissingFuncV(WinButton)
 MissingFuncV(WinScrollBar)
