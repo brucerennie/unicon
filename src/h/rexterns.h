@@ -161,6 +161,9 @@ extern struct b_real realzero;          /* real zero block */
 #ifndef MultiProgram
    extern struct region *curstring;
    extern struct region *curblock;
+#if defined(PosixFns) && !COMPILER
+   extern AtomicInt traps_attention;    /* a trapped signal is pending */
+#endif                                  /* PosixFns && !COMPILER */
 #if !ConcurrentCOMPILER
    extern dptr glbl_argp;               /* argument pointer */
    extern struct descrip value_tmp;     /* list argument to Op_Apply */
@@ -346,10 +349,10 @@ extern stringint attribs[], drawops[];
       extern uword xmod_control, xmod_shift, xmod_meta;
    #endif                               /* MultiProgram */
 
-   #ifdef XWindows
+   #if defined(XWindows) || defined(SDLGraphics)
       extern struct _wdisplay * wdsplys;
       extern stringint cursorsyms[];
-   #endif                               /* XWindows */
+   #endif                               /* XWindows || SDLGraphics */
 
    #ifdef MSWindows
       extern HINSTANCE mswinInstance;
