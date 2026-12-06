@@ -18,8 +18,9 @@ HDRS = ../h/define.h ../h/config.h ../h/typedefs.h ../h/monitor.h\
 	  ../h/rmacros.h ../h/rexterns.h ../h/rstructs.h $(AUTO_H)\
 	  ../h/rproto.h ../h/mproto.h ../h/version.h ../h/sys.h
 
-GRAPHICSHDRS = ../h/graphics.h ../h/xwin.h
-GRAPHICSRI = rxwin.ri rmswin.ri rwin3d.ri ropengl.ri rd3d.ri
+GRAPHICSHDRS = ../h/graphics.h ../h/xwin.h ../h/sdlwin.h ../h/ucanvas.h ../h/usdlwin.h \
+	../h/corefont.h
+GRAPHICSRI = rxwin.ri rmswin.ri rsdlwin.ri rwin3d.ri ropengl.ri rd3d.ri
 
 .PHONY: update_rev pgo-clean
 
@@ -198,7 +199,7 @@ rt.a: ../../rt/lib/libucommon.a ../../rt/lib/libgdbm.a ../../rt/lib/libtp.a ../.
 compiler-rtl-stamp: $(RTL_BATCH_DEPS)
 	$(CMNT)	@echo "   [ICONC RTT batch] $(RTLSRC)"
 	$(RM) rt.db $(RTL_COBJS)
-	$(SLNT)$(RTT) $(RTT_JFLAG) $(DASHS) $(WCONSOLE) -I$(dir $(AUTO_H)) -c -O "$(CFLAGS) $(CPPFLAGS)" $(RTLSRC)
+	$(SLNT)$(RTT) $(RTT_JFLAG) $(DASHS) $(WCONSOLE) -I$(dir $(AUTO_H)) -c -H "$(CC)" -O "$(CFLAGS) $(CPPFLAGS)" $(RTLSRC)
 	@touch compiler-rtl-stamp
 
 # Objects come from the stamp recipe; if you delete a single $(RTL_COBJS) by hand,
@@ -214,4 +215,4 @@ pgo-clean:
 	$(RM) $(XOBJS)
 
 Pure Clean clean:
-	$(RM) *.$(O) compiler-rtl-stamp
+	$(RM) *.$(O) compiler-rtl-stamp rtt_pch.h rtt_pch.h.gch rtt_pch.log

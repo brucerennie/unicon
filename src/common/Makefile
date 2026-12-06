@@ -9,9 +9,9 @@ HDRS= $(AUTO_H) ../h/define.h ../h/config.h ../h/cstructs.h ../h/mproto.h \
 	  ../h/typedefs.h ../h/proto.h ../h/cpuconf.h
 
 OBJS=   long.$(O) getopt.$(O) time.$(O) filepart.$(O) identify.$(O) strtbl.$(O) rtdb.$(O)\
-	mlocal.$(O) literals.$(O) rswitch.$(O) alloc.$(O) \
+	mlocal.$(O) literals.$(O) rswitch.$(O) alloc.$(O) corefont.$(O) \
 	save.$(O) redirerr.$(O) xwindow.$(O) dlrgint.$(O) ipp.$(O) drawstring3d.$(O) \
-	ssl_dtls.$(O) entropy.$(O) xftsupp.$(O)
+	ssl_dtls.$(O) entropy.$(O) xftsupp.$(O) ucanvas.$(O) usdlwin.$(O)
 
 PROGS= libucommon.a doincl$(EXE) patchstr$(EXE) libuconsole.a $(LIBWUCONSOLE)
 
@@ -76,7 +76,13 @@ dconsole.$(O): dconsole.c
 	$(CMNT)@echo "   [COMMON] $<"
 	$(SLNT)$(CC) $(CPPFLAGS) $(CFLAGS) -c $<
 
+corefont.$(O): ../h/corefont.h coretab.h
+
 identify.$(O): ../h/version.h
+
+ucanvas.$(O): ../h/ucanvas.h ../h/corefont.h
+
+usdlwin.$(O): ../h/ucanvas.h ../h/usdlwin.h
 
 ipp.$(O): ../h/feature.h
 
@@ -84,12 +90,14 @@ literals.$(O): ../h/esctab.h
 
 rtdb.$(O): ../h/version.h icontype.h
 
+xftsupp.$(O): ../h/corefont.h
+
 #FIX: we are using $(O) everywhere but the string below is hardcoded to .o
 drawstring3d.$(O): drawstring3d.cc
-	@set -- $(CXX); \
+	$(SLNT)set -- $(CXX); \
 	if command -v "$$1" >/dev/null 2>&1; then \
 		echo "Got C++, building drawstring3d.o"; \
-		$(CXX) -c $(CPPFLAGS) $(CXXFLAGS) -I/usr/include/freetype2 -I/opt/X11/include/freetype2 -o drawstring3d.o drawstring3d.cc; \
+		$(CXX) -c $(CPPFLAGS) $(CXXFLAGS) -o drawstring3d.o drawstring3d.cc; \
 	else \
 		echo "No C++, too bad"; \
 		echo "extern void syserr(char*); int cpp_drawstring3d(double x, double y, double z, char *s, char *f, int t, int size, void **tfont) { syserr(\"no C++; it is required for 3d fonts\"); return -1; } " > drawstring3d.c ; \
