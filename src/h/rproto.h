@@ -96,6 +96,7 @@ int             anycmp          (dptr dp1,dptr dp2);
 int             anycmpBase      (dptr dp1,dptr dp2,int sortType);
 #ifdef Arrays
 int             arraytolist     (struct descrip *arr);
+int             array_asgn      (dptr dest, const dptr src);
 int             cplist2realarray(dptr dp, dptr dp2, word i, word j,
                                  word skipcopyelements);
 #endif                                  /* Arrays */
@@ -111,6 +112,7 @@ int             c_get           (struct b_list *hp, struct descrip *res);
 void            c_put           (struct descrip *l, struct descrip *val);
 int             c_inserttable   (union block **pbp, int n, dptr x);
 int             c_insertset     (union block **pps, dptr pd);
+struct b_record *class_oprec    (char *s, word len);
 int             CmdParamToArgv  (char *s, char ***avp, int dequote);
 int             cnv_c_dbl       (dptr s, double *d);
 int             cnv_c_int       (dptr s, C_integer *d);
@@ -733,7 +735,6 @@ int checkOpenConsole( FILE *w, char *s );
       void      wflushall               (void);
       void      postcursor              (wbp);
       void      scrubcursor             (wbp);
-      void      mkfont                  (char *s, char is_3D);
 #ifdef HAVE_LIBXFT
       void      xft_init                (void);
       int       setaa                   (wbp w, char *val);
@@ -743,10 +744,41 @@ int checkOpenConsole( FILE *w, char *s );
       char     *convert_spec            (char *s);
       void      xft_fit_fixed           (Display *dpy, int scr);
       XftFont  *xft_open                (Display *dpy, int scr, char *name);
-      void      xft_trim_cell           (XftFont *f, char *name, int *asc, int *desc);
+      void      xft_trim_cell           (Display *dpy, XftFont *f, char *name,
+                                         int *asc, int *desc);
+      int       xft_maxwidth            (Display *dpy, XftFont *f, int core);
+      int       xft_core                (char *name);
 #endif                                  /* HAVE_LIBXFT */
 
    #endif                               /* XWindows */
+
+   #ifdef SDLGraphics
+      /*
+       * Implementation routines specific to the SDL backend
+       */
+      struct ucgc *sdl_gc       (wbp w);
+      int       sdl_displaysize (int which);
+      int       sdl_delay       (int n);
+      wdp       alc_display     (char *s);
+      void      free_display    (wdp wd);
+      void      unsetclip       (wbp w);
+      int       resizePixmap    (wbp w, int width, int height);
+      int       moveResizeWindow(wbp w, int x, int y, int wd, int h);
+      int       seticonimage    (wbp w, dptr dp);
+      void      wflushall       (void);
+      void      sdl_wflush      (wbp w);
+      void      drawarcs        (wbp w, XArc *arcs, int narcs);
+      void      drawlines       (wbp w, XPoint *points, int npoints);
+      void      drawpoints      (wbp w, XPoint *points, int npoints);
+      void      drawrectangles  (wbp w, XRectangle *recs, int nrecs);
+      void      drawsegments    (wbp w, XSegment *segs, int nsegs);
+      void      drawstrng       (wbp w, int x, int y, char *s, int slen);
+      void      fillarcs        (wbp w, XArc *arcs, int narcs);
+      void      fillpolygon     (wbp w, XPoint *pts, int npts);
+      #ifdef Graphics3D
+         void   sdl_gl_swap     (wbp w);
+      #endif                            /* Graphics3D */
+   #endif                               /* SDLGraphics */
 
    int setglXVisual(wdp wd);
 
@@ -810,6 +842,7 @@ int checkOpenConsole( FILE *w, char *s );
       void sphere(double radius, double x, double y, double z,
                   int slices, int rings, int gen);
       wfp srch_3dfont(char *fname, int fsize, char ftype);
+      void mkfont3d(char *s);
       int TexDrawLine(wbp w, int texhandle, int x1, int y1, int x2, int y2);
       int TexDrawRect(wbp w, int texhandle, int x, int y, int width, int height);
       int TexFillRect(wbp w, int texhandle, int x, int y, int width, int height,
@@ -906,12 +939,18 @@ int checkOpenConsole( FILE *w, char *s );
 
 #endif                          /* MSWindows */
 
+#ifdef SDLWindows
+      /* the console window of the GUI build */
+      void waitkey(FILE *w);
+      void closelog();
+#endif                          /* SDLWindows */
+
 #endif                                  /* Graphics */
 
 /* Used by system() on Windows with or without the graphics subsystem. */
-#ifdef MSWindows
+#if defined(MSWindows) || defined(SDLWindows)
 int mswinsystem(char *s);
-#endif                                  /* MSWindows */
+#endif                                  /* MSWindows || SDLWindows */
 
 #ifdef Audio
 int StartAudioThread(char filename[]);
@@ -967,6 +1006,7 @@ int     getche          (void);
 double  getdbl          (dptr dp);
 int     getimage        (dptr dp1, dptr dp2);
 int     getstrg         (char *buf, int maxi, dptr file);
+int     file_is_stdio   (struct b_file *fl);
 void    hgrow           (union block *bp);
 void    hshrink         (union block *bp);
 C_integer iipow         (C_integer n1, C_integer n2, int *over_flowp);
@@ -1006,6 +1046,7 @@ dptr rec_structinate(dptr dp, char *name, int nfields, char *a[]);
 struct MFile* Mopen(URI* puri, dptr attr, int nattr, int shortreq, int status);
 int Mclose(struct MFile* mf);
 int Mpop_delete(struct MFile* mf, unsigned int msgnum);
+int Mpop_retrieve(struct MFile* mf, char* msgarg, dptr result);
 void Mstartreading(struct MFile* mf);
 #endif                                  /* Messaging */
 
@@ -1101,6 +1142,9 @@ long long sock_now_ms           (void);
 int sock_write                  (int f, char *s, int n);
 struct descrip register_sig     (int sig, struct descrip handler);
 void signal_dispatcher          (int sig);
+#if !COMPILER
+void run_pending_traps          (void);
+#endif                                  /* !COMPILER */
 int get_fd                      (struct descrip, unsigned int errmask);
 dptr u_read                     (dptr f, int n, int fstatus, dptr d);
 void dup_fds                    (dptr d_stdin, dptr d_stdout, dptr d_stderr);

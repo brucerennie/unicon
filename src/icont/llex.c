@@ -26,9 +26,15 @@ int getopc(char **id)
    word indx;
    int low, high, cmp;
 
-   indx = getstr();
-   if (indx == -1)
-      return EOF;
+   /*
+    * Skip blank lines and whitespace at the end of a line: they leave
+    *  an empty name with the newline seen.
+    */
+   do {
+      indx = getstr();
+      if (indx == -1)
+         return EOF;
+      } while (lsspace[indx] == '\0' && nlflag);
    s = &lsspace[indx];
    low = 0;
    high = NOPCODES;
@@ -61,9 +67,15 @@ char **id;
    register int test;
    word indx;
 
-   indx = getstr();
-   if (indx == -1)
-      return EOF;
+   /*
+    * Skip blank lines and whitespace at the end of a line: they leave
+    *  an empty name with the newline seen.
+    */
+   do {
+      indx = getstr();
+      if (indx == -1)
+         return EOF;
+      } while (lsspace[indx] == '\0' && nlflag);
    s = &lsspace[indx];
    for(test=0;test < NOPCODES; test++) {
        p = &optable[test];
@@ -132,7 +144,8 @@ word getstr()
 
 /*
  * getrest - get the rest of the line from infile, put it in the identifier
- *  table, and return its index in the string space.
+ *  table, and return its index in the string space.  Blanks around it are
+ *  separators, not part of it.
  */
 word getrest()
    {
@@ -141,16 +154,20 @@ word getrest()
 
    indx = lsfree;
 
+   while ((c = getc(infile)) == ' ' || c == '\t') ;
+
    /*
     * Code Builder lets carriage returns through on occasion
     */
-   while ((c = getc(infile)) != '\n' && c != '\r' && c != EOF) {
+   for ( ; c != '\n' && c != '\r' && c != EOF; c = getc(infile)) {
 
       if (indx >= stsize)
          lsspace = (char *)trealloc(lsspace, NULL, &stsize, 1, 1,
             "string space");
       lsspace[indx++] = c;
       }
+   while (indx > lsfree && (lsspace[indx-1] == ' ' || lsspace[indx-1] == '\t'))
+      indx--;
    if (indx >= stsize)
       lsspace = (char *)trealloc(lsspace, NULL, &stsize, 1, 1,
          "string space");
@@ -177,7 +194,11 @@ int getdec()
       c = getc(infile);
       }
    while (c >= '0' && c <= '9') {
-      n = n * 10 + (c - '0');
+      /* stop at the largest int rather than overflow */
+      if (n > (INT_MAX - (c - '0')) / 10)
+         n = INT_MAX;
+      else
+         n = n * 10 + (c - '0');
       c = getc(infile);
       }
    nlflag = (c == '\n');
@@ -213,39 +234,72 @@ word getint(int j,word *wp)
    register int c;
    int over = 0;
    register word indx;
+   word lim;
    double result = 0;
    word lresult = 0;
    double radix;
    long iradix;
 
-   ++j;   /* incase we need to add a '\0' and make it into a string */
+   /*
+    * j is the length the ucode file gives for the digits that follow.
+    * Room is reserved for that many characters, a radix letter and a
+    * NUL; characters beyond that are read but not stored.
+    */
+   if (j < 0 || j > INT_MAX - 3)
+      quit("bad integer literal length in ucode");
+   j += 2;   /* incase we need to add a '\0' and make it into a string */
    if (lsfree + j >= stsize)
       lsspace = (char *)trealloc(lsspace, NULL, &stsize, 1, j, "string space");
    indx = lsfree;
+   lim = lsfree + j - 1;
 
    while ((c = getc(infile)) >= '0' && c <= '9') {
-      lsspace[indx++] = c;
+      if (indx < lim)
+         lsspace[indx++] = c;
       result = result * 10 + (c - '0');
-      lresult = lresult * 10 + (c - '0');
+      /*
+       * The overflow flag used to be set after this addition, so the
+       * first digit past MaxLong was a signed overflow.
+       */
+      if (!over) {
+         word dig = c - '0';
+         if (lresult > (MaxLong - dig) / 10)
+            over = 1;
+         else
+            lresult = lresult * 10 + dig;
+         }
       if (result >= (double)MaxLong) {
          over = 1;                      /* flag overflow */
          result = 0;                    /* reset to avoid fp exception */
          }
       }
    if (c == 'r' || c == 'R') {
-      lsspace[indx++] = c;
+      if (indx < lim)
+         lsspace[indx++] = c;
       radix = result;
       iradix = (long)result;
       lresult = 0;
       result = 0;
-      while ((c = getc(infile)) != 0) {
-         lsspace[indx++] = c;
+      while ((c = getc(infile)) != 0 && c != EOF) {
+         if (indx < lim)
+            lsspace[indx++] = c;
          if (isdigit(c) || isalpha(c))
             c = tonum(c);
          else
             break;
          result = result * radix + c;
-         lresult = lresult * iradix + c;
+         if (!over) {
+            word rad = (word)iradix;
+            /*
+             * Same as the decimal loop: decide overflow before the
+             * multiply.  A radix of 1 is a real radix, not an error.
+             */
+            if (rad < 1 || c < 0 ||
+                lresult > (MaxLong - (word)c) / rad)
+               over = 1;
+            else
+               lresult = lresult * rad + (word)c;
+            }
          if (result >= (double)MaxLong) {
             over = 1;                   /* flag overflow */
             result = 0;                 /* reset to avoid fp exception */
@@ -268,50 +322,69 @@ word getint(int j,word *wp)
  */
 double getreal()
    {
+   /*
+    * The digits are collected in a buffer that grows as needed.  A real
+    * literal can have any number of digits, in a ucode file and in the
+    * source it came from; a fixed-size buffer here was overrun by one
+    * longer than the buffer.
+    */
+   static char *cbuf = NULL;
+   static size_t cap = 0;
+   size_t len = 0, ep;
    double n;
-   register int c, d, e;
+   register int c;
+   long d, e;
    int esign;
-   register char *s, *ep;
-   char cbuf[128];
 
-   s = cbuf;
+#define RealPut(ch) do { \
+   if (len + 1 >= cap) { \
+      cap = cap ? cap * 2 : 128; \
+      if ((cbuf = (char *)realloc(cbuf, cap)) == NULL) \
+         quit("out of memory for real literal"); \
+      } \
+   cbuf[len++] = (ch); \
+   } while (0)
+
    d = 0;
    while ((c = getc(infile)) == '0')
       ;
    while (c >= '0' && c <= '9') {
-      *s++ = c;
-      d++;
+      RealPut(c);
+      if (d < 1000000)
+         d++;
       c = getc(infile);
       }
    if (c == '.') {
-      if (s == cbuf)
-         *s++ = '0';
-      *s++ = c;
+      if (len == 0)
+         RealPut('0');
+      RealPut(c);
       while ((c = getc(infile)) >= '0' && c <= '9')
-         *s++ = c;
+         RealPut(c);
       }
-   ep = s;
+   ep = len;
    if (c == 'e' || c == 'E') {
-      *s++ = c;
+      RealPut(c);
       if ((c = getc(infile)) == '+' || c == '-') {
          esign = (c == '-');
-         *s++ = c;
+         RealPut(c);
          c = getc(infile);
          }
       else
          esign = 0;
       e = 0;
       while (c >= '0' && c <= '9') {
-         e = e * 10 + c - '0';
-         *s++ = c;
+         if (e < 1000000)               /* far past LogHuge already */
+            e = e * 10 + c - '0';
+         RealPut(c);
          c = getc(infile);
          }
       if (esign) e = -e;
       e += d - 1;
-      if (abs(e) >= LogHuge)
-         *ep = '\0';
+      if (labs(e) >= LogHuge)
+         len = ep;
       }
-   *s = '\0';
+   RealPut('\0');
+#undef RealPut
    n = atof(cbuf);
    nlflag = (c == '\n');
    return n;
@@ -341,11 +414,17 @@ word getstrlit(register int l)
    {
    register word indx;
 
+   if (l < 0 || l > INT_MAX - 2)
+      quit("bad string literal length in ucode");
    if (lsfree + l >= stsize)
       lsspace = (char *)trealloc(lsspace, NULL, &stsize, 1, l, "string space");
    indx = lsfree;
-   while (!nlflag && l--)
-      lsspace[indx++] = getoct();
+   /*
+    * The caller records l as the literal's length, so fill all l
+    * characters even if the line or the file ends before that.
+    */
+   while (l-- > 0)
+      lsspace[indx++] = (nlflag || feof(infile)) ? 0 : getoct();
    if (indx >= stsize)
       lsspace = (char *)trealloc(lsspace, NULL, &stsize, 1, 1,
          "string space");
@@ -364,6 +443,21 @@ void newline()
       while ((c = getc(infile)) != '\n' && c != EOF) ;
       }
    nlflag = 0;
+   }
+
+/*
+ * skipblank - skip blank lines, and lines holding only blanks, at the
+ *  start of the next line of infile.
+ */
+void skipblank()
+   {
+   register int c;
+
+   do {
+      while ((c = getc(infile)) == ' ' || c == '\t' || c == '\r') ;
+      } while (c == '\n');
+   if (c != EOF)
+      ungetc(c, infile);
    }
 
 /*
