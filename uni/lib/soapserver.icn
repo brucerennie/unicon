@@ -110,7 +110,7 @@ class SoapServer : Object(uri,            # URI of service
    #</p>
    method delService(sName) # Name of service to remove.
       services[sName] := &null
-      ::delete(specialServies, sName)
+      ::delete(specialServices, sName)
    end
 
    #<p>
