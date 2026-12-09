@@ -7098,6 +7098,14 @@ ac_compiler_gnu=$ac_cv_c_compiler_gnu
   fi
 fi
 
+# Held until after the last test that runs a program. AC_CFLAG keeps a flag
+# it accepts, and AC_CHECK_SIZEOF then runs an instrumented binary. One linked
+# with -lnsl can spin in AddressSanitizer's SEGV handler, so configure never
+# returns. The third argument restores CFLAGS and remembers the flag instead.
+san_cflags=
+san_cxxflags=
+san_ldflags=
+
 if test x"$asan" = x"yes" ; then
   {
 	ac_ext=c
@@ -7126,6 +7134,9 @@ then :
 
 			{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: yes" >&5
 printf "%s\n" "yes" >&6; }
+
+				CFLAGS="$ac_c_flag_save"
+				san_cflags="$san_cflags -fsanitize=address"
 
 
 else $as_nop
@@ -7172,6 +7183,9 @@ then :
 			{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: yes" >&5
 printf "%s\n" "yes" >&6; }
 
+				CXXFLAGS="$ac_cxx_flag_save"
+				san_cxxflags="$san_cxxflags -fsanitize=address"
+
 
 else $as_nop
 
@@ -7189,7 +7203,14 @@ ac_link='$CC -o conftest$ac_exeext $CFLAGS $CPPFLAGS $LDFLAGS conftest.$ac_ext $
 ac_compiler_gnu=$ac_cv_c_compiler_gnu
 
 	}
-  LDFLAGS="$LDFLAGS -fsanitize=address"
+  san_ldflags="$san_ldflags -fsanitize=address"
+  # gcc 12's libasan places its shadow for a limited ASLR range. A PIE
+  # executable that lands outside that range loops in AddressSanitizer's
+  # SEGV handler at startup (DEADLYSIGNAL). -no-pie holds the executable at
+  # a fixed address. PLUGIN_LDFLAGS drops this flag for shared libraries.
+  case $host_os in
+    linux*) san_ldflags="$san_ldflags -no-pie" ;;
+  esac
 fi
 
 if test x"$tsan" = x"yes" ; then
@@ -7220,6 +7241,9 @@ then :
 
 			{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: yes" >&5
 printf "%s\n" "yes" >&6; }
+
+				CFLAGS="$ac_c_flag_save"
+				san_cflags="$san_cflags -fsanitize=thread"
 
 
 else $as_nop
@@ -7266,6 +7290,9 @@ then :
 			{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: yes" >&5
 printf "%s\n" "yes" >&6; }
 
+				CXXFLAGS="$ac_cxx_flag_save"
+				san_cxxflags="$san_cxxflags -fsanitize=thread"
+
 
 else $as_nop
 
@@ -7283,7 +7310,7 @@ ac_link='$CC -o conftest$ac_exeext $CFLAGS $CPPFLAGS $LDFLAGS conftest.$ac_ext $
 ac_compiler_gnu=$ac_cv_c_compiler_gnu
 
 	}
-  LDFLAGS="$LDFLAGS -fsanitize=thread"
+  san_ldflags="$san_ldflags -fsanitize=thread"
 
 printf "%s\n" "#define ThreadSanitizer 1" >>confdefs.h
 
@@ -7317,6 +7344,9 @@ then :
 
 			{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: yes" >&5
 printf "%s\n" "yes" >&6; }
+
+				CFLAGS="$ac_c_flag_save"
+				san_cflags="$san_cflags -fsanitize=memory"
 
 
 else $as_nop
@@ -7363,6 +7393,9 @@ then :
 			{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: yes" >&5
 printf "%s\n" "yes" >&6; }
 
+				CXXFLAGS="$ac_cxx_flag_save"
+				san_cxxflags="$san_cxxflags -fsanitize=memory"
+
 
 else $as_nop
 
@@ -7380,7 +7413,7 @@ ac_link='$CC -o conftest$ac_exeext $CFLAGS $CPPFLAGS $LDFLAGS conftest.$ac_ext $
 ac_compiler_gnu=$ac_cv_c_compiler_gnu
 
 	}
-  LDFLAGS="$LDFLAGS -fsanitize=memory"
+  san_ldflags="$san_ldflags -fsanitize=memory"
 fi
 
 if test x"$hwasan" = x"yes" ; then
@@ -7411,6 +7444,9 @@ then :
 
 			{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: yes" >&5
 printf "%s\n" "yes" >&6; }
+
+				CFLAGS="$ac_c_flag_save"
+				san_cflags="$san_cflags -fsanitize=hwaddress"
 
 
 else $as_nop
@@ -7457,6 +7493,9 @@ then :
 			{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: yes" >&5
 printf "%s\n" "yes" >&6; }
 
+				CXXFLAGS="$ac_cxx_flag_save"
+				san_cxxflags="$san_cxxflags -fsanitize=hwaddress"
+
 
 else $as_nop
 
@@ -7474,7 +7513,7 @@ ac_link='$CC -o conftest$ac_exeext $CFLAGS $CPPFLAGS $LDFLAGS conftest.$ac_ext $
 ac_compiler_gnu=$ac_cv_c_compiler_gnu
 
 	}
-  LDFLAGS="$LDFLAGS -fsanitize=hwaddress"
+  san_ldflags="$san_ldflags -fsanitize=hwaddress"
 fi
 
 if test x"$ubsan" = x"yes" ; then
@@ -7505,6 +7544,9 @@ then :
 
 			{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: yes" >&5
 printf "%s\n" "yes" >&6; }
+
+				CFLAGS="$ac_c_flag_save"
+				san_cflags="$san_cflags -fsanitize=undefined"
 
 
 else $as_nop
@@ -7551,6 +7593,9 @@ then :
 			{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: yes" >&5
 printf "%s\n" "yes" >&6; }
 
+				CXXFLAGS="$ac_cxx_flag_save"
+				san_cxxflags="$san_cxxflags -fsanitize=undefined"
+
 
 else $as_nop
 
@@ -7568,7 +7613,7 @@ ac_link='$CC -o conftest$ac_exeext $CFLAGS $CPPFLAGS $LDFLAGS conftest.$ac_ext $
 ac_compiler_gnu=$ac_cv_c_compiler_gnu
 
 	}
-  LDFLAGS="$LDFLAGS -fsanitize=undefined"
+  san_ldflags="$san_ldflags -fsanitize=undefined"
 fi
 
 if test x"$warn" = x"yes" ; then
@@ -8579,14 +8624,16 @@ then :
 
 fi
 
-{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking for gethostbyname in -lnsl" >&5
-printf %s "checking for gethostbyname in -lnsl... " >&6; }
-if test ${ac_cv_lib_nsl_gethostbyname+y}
+# libc already provides gethostbyname on Linux. Linking -lnsl there pulls in
+# libnsl and libtirpc; an AddressSanitizer executable linked with those
+# libraries can spin in the sanitizer's SEGV handler. Solaris still gets -lnsl.
+{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking for library containing gethostbyname" >&5
+printf %s "checking for library containing gethostbyname... " >&6; }
+if test ${ac_cv_search_gethostbyname+y}
 then :
   printf %s "(cached) " >&6
 else $as_nop
-  ac_check_lib_save_LIBS=$LIBS
-LIBS="-lnsl  $LIBS"
+  ac_func_search_save_LIBS=$LIBS
 cat confdefs.h - <<_ACEOF >conftest.$ac_ext
 /* end confdefs.h.  */
 
@@ -8602,23 +8649,40 @@ return gethostbyname ();
   return 0;
 }
 _ACEOF
-if ac_fn_c_try_link "$LINENO"
+for ac_lib in '' nsl
+do
+  if test -z "$ac_lib"; then
+    ac_res="none required"
+  else
+    ac_res=-l$ac_lib
+    LIBS="-l$ac_lib  $ac_func_search_save_LIBS"
+  fi
+  if ac_fn_c_try_link "$LINENO"
 then :
-  ac_cv_lib_nsl_gethostbyname=yes
-else $as_nop
-  ac_cv_lib_nsl_gethostbyname=no
+  ac_cv_search_gethostbyname=$ac_res
 fi
 rm -f core conftest.err conftest.$ac_objext conftest.beam \
-    conftest$ac_exeext conftest.$ac_ext
-LIBS=$ac_check_lib_save_LIBS
-fi
-{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: $ac_cv_lib_nsl_gethostbyname" >&5
-printf "%s\n" "$ac_cv_lib_nsl_gethostbyname" >&6; }
-if test "x$ac_cv_lib_nsl_gethostbyname" = xyes
+    conftest$ac_exeext
+  if test ${ac_cv_search_gethostbyname+y}
 then :
-  printf "%s\n" "#define HAVE_LIBNSL 1" >>confdefs.h
+  break
+fi
+done
+if test ${ac_cv_search_gethostbyname+y}
+then :
 
-  LIBS="-lnsl $LIBS"
+else $as_nop
+  ac_cv_search_gethostbyname=no
+fi
+rm conftest.$ac_ext
+LIBS=$ac_func_search_save_LIBS
+fi
+{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: $ac_cv_search_gethostbyname" >&5
+printf "%s\n" "$ac_cv_search_gethostbyname" >&6; }
+ac_res=$ac_cv_search_gethostbyname
+if test "$ac_res" != no
+then :
+  test "$ac_res" = "none required" || LIBS="$ac_res $LIBS"
 
 fi
 
@@ -10854,6 +10918,10 @@ printf "%s\n" "#define HAVE_MMAP 1" >>confdefs.h
 fi
 rm -f conftest.mmap conftest.txt
 
+# Last test that runs a program. Instrument the build itself from here on.
+CFLAGS="$CFLAGS $san_cflags"
+CXXFLAGS="$CXXFLAGS $san_cxxflags"
+LDFLAGS="$LDFLAGS $san_ldflags"
 ac_fn_c_check_func "$LINENO" "msync" "ac_cv_func_msync"
 if test "x$ac_cv_func_msync" = xyes
 then :
@@ -12755,6 +12823,15 @@ if test "x$with_freetype" != "xno" -a "x$cv_libfreetype" != "xyes"; then
 #  else
      FREETYPE_CFLAGS="-I$FREETYPE_HOME/include/freetype2"
 #  fi
+  # Not every system keeps the headers in include/freetype2: Haiku uses
+  # /system/develop/headers/freetype2. Ask pkg-config, then try Haiku's.
+  if test ! -f "$FREETYPE_HOME/include/freetype2/freetype/freetype.h" ; then
+    if test -n "$PKG_CONFIG" && $PKG_CONFIG --exists freetype2 ; then
+      FREETYPE_CFLAGS=`$PKG_CONFIG --cflags freetype2`
+    elif test -f /system/develop/headers/freetype2/freetype/freetype.h ; then
+      FREETYPE_CFLAGS="-I/system/develop/headers/freetype2"
+    fi
+  fi
 
   CPPFLAGS="$CPPFLAGS $FREETYPE_CFLAGS "
 
@@ -14325,6 +14402,15 @@ if test "x$with_freetype" != "xno" -a "x$cv_libfreetype" != "xyes"; then
 #  else
      FREETYPE_CFLAGS="-I$FREETYPE_HOME/include/freetype2"
 #  fi
+  # Not every system keeps the headers in include/freetype2: Haiku uses
+  # /system/develop/headers/freetype2. Ask pkg-config, then try Haiku's.
+  if test ! -f "$FREETYPE_HOME/include/freetype2/freetype/freetype.h" ; then
+    if test -n "$PKG_CONFIG" && $PKG_CONFIG --exists freetype2 ; then
+      FREETYPE_CFLAGS=`$PKG_CONFIG --cflags freetype2`
+    elif test -f /system/develop/headers/freetype2/freetype/freetype.h ; then
+      FREETYPE_CFLAGS="-I/system/develop/headers/freetype2"
+    fi
+  fi
 
   CPPFLAGS="$CPPFLAGS $FREETYPE_CFLAGS "
 
@@ -16673,6 +16759,12 @@ fi
 
 printf "%s\n" "#define NoGraphics3D 1" >>confdefs.h
 
+    fi
+
+    # MIDI through PlayAudio uses AudioToolbox. --disable-audio skips it.
+    if test "x$sdlgraphics" = "xyes" -a "x$unicon_os" = "xmacos" \
+         -a ! "x$audio" = "xno"; then
+       LIBS="$LIBS -framework AudioToolbox -framework CoreFoundation"
     fi
 
     echo "Building with graphics..."
@@ -19388,6 +19480,52 @@ ac_compiler_gnu=$ac_cv_c_compiler_gnu
 
 
 fi
+
+   # SDL3 is a player of its own, not a piece of the SDL graphics backend.
+   # X11 and Windows graphics use it too. The graphics section already
+   # looked when it was choosing a backend.
+   if test "x$cv_libSDL3" != "xyes" && test "x$with_SDL3" != "xno"; then
+      sdl3_audio_ok=no
+      ac_save_CPPFLAGS=$CPPFLAGS
+      ac_save_LIBS=$LIBS
+      if test -n "$PKG_CONFIG" && $PKG_CONFIG --exists sdl3; then
+         CPPFLAGS="$CPPFLAGS `$PKG_CONFIG --cflags sdl3`"
+         LIBS="`$PKG_CONFIG --libs sdl3` $LIBS"
+      elif test "x$unicon_os" = "xmacos" && test -f /opt/homebrew/include/SDL3/SDL.h; then
+         CPPFLAGS="$CPPFLAGS -I/opt/homebrew/include"
+         LIBS="-L/opt/homebrew/lib -lSDL3 $LIBS"
+      elif test -f /usr/local/include/SDL3/SDL.h; then
+         CPPFLAGS="$CPPFLAGS -I/usr/local/include"
+         LIBS="-L/usr/local/lib -lSDL3 $LIBS"
+      else
+         LIBS="-lSDL3 $LIBS"
+      fi
+      cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+/* end confdefs.h.  */
+#include <SDL3/SDL.h>
+int main(void) { return SDL_Init(0); }
+_ACEOF
+      if ac_fn_c_try_link "$LINENO"; then
+         sdl3_audio_ok=yes
+      elif test "ms$unicon_os" = "mswindows"; then
+         LIBS="-l:libSDL3.dll.a $ac_save_LIBS"
+         if ac_fn_c_try_link "$LINENO"; then
+            sdl3_audio_ok=yes
+         fi
+      fi
+      rm -f core conftest.err conftest.$ac_objext conftest.beam \
+         conftest$ac_exeext conftest.$ac_ext
+      if test "x$sdl3_audio_ok" = "xyes"; then
+         cv_libSDL3=yes
+         printf "%s\n" "#define HAVE_LIBSDL3 1" >>confdefs.h
+         if test "x$unicon_os" = "xmacos"; then
+            LIBS="$LIBS -framework AudioToolbox -framework CoreFoundation"
+         fi
+      else
+         CPPFLAGS=$ac_save_CPPFLAGS
+         LIBS=$ac_save_LIBS
+      fi
+   fi
 
    # The audio mixer uses the OSS API, which only Linux provides as
    # linux/soundcard.h; elsewhere the mixer is a stub.
@@ -24243,12 +24381,13 @@ if test "x$audio" = "xyes" || test "x$audio" = "xon" ; then
   # if ogg was present but vorbis was missing, reset
   if test "$onAudio" = 3 ; then onAudio=2 ; fi
 
-  atmp="$atmp) | ("
+  # SMPEG is the old MP3 decoder. It is not the SDL3 player.
+  atmp="$atmp | "
   if test "x$cv_libsmpeg"   = "xyes" ; then
-    atmp="$atmp +SDL +SMPEG "
+    atmp="$atmp +SMPEG "
     if test "$onAudio" = 2 ; then onAudio=4 ; fi
   else
-    atmp="$atmp -SDL -SMPEG "
+    atmp="$atmp -SMPEG "
   fi
 
   atmp="$atmp)"
@@ -24265,6 +24404,19 @@ if test "x$audio" = "xyes" || test "x$audio" = "xon" ; then
 else
 #disabled Audio
   atmp=" ! Audio"
+fi
+
+# PlayAudio through SDL3 is part of the audio option, with whatever
+# graphics backend was chosen. +SDL3 names that player apart from SMPEG.
+if test "x$cv_libSDL3" = "xyes" && ! test "x$audio" = "xno"; then
+  case "$atmp" in
+    " ! Audio")
+      atmp=" + Audio              : +SDL3  !OpenAL"
+      ;;
+    *)
+      atmp=`echo "$atmp" | sed 's/^ - / + /; s/: /: +SDL3 /'`
+      ;;
+  esac
 fi
 
 # want voip
