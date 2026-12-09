@@ -345,10 +345,29 @@ int wgetstrg(char *s, long  maxlen, FILE *f)
 
 
 /*
+ * The window that last got an event, and its font metrics, belong to
+ * the program, and any of its threads may set them.  Set and read them
+ * together under MTX_EVENTWIN.
+ */
+void set_lasteventwin(dptr d)
+{
+   wbp w = BlkD(*d,File)->fd.wb;
+   int fwidth = FWIDTH(w), leading = LEADING(w), ascent = ASCENT(w);
+
+   MUTEX_LOCKID_CONTROLLED(MTX_EVENTWIN);
+   lastEventWin = *d;
+   lastEvFWidth = fwidth;
+   lastEvLeading = leading;
+   lastEvAscent = ascent;
+   MUTEX_UNLOCKID(MTX_EVENTWIN);
+}
+
+/*
  * Assignment side-effects for &x,&y,&row,&col
  */
 int xyrowcol(dptr dx)
 {
+   MUTEX_LOCKID_CONTROLLED(MTX_EVENTWIN);
    if (VarLoc(*dx) == &amperX) { /* update &col too */
       wbp w;
       if (!is:file(lastEventWin) ||
@@ -397,6 +416,7 @@ int xyrowcol(dptr dx)
          MakeInt(ROWTOY(w, IntVal(amperRow)), &amperY);
          }
       }
+   MUTEX_UNLOCKID(MTX_EVENTWIN);
    return 0;
    }
 
@@ -405,12 +425,14 @@ void linkfiletowindow(wbp w, struct b_file *fl)
 {
    w->window->filep.dword = D_File;
    BlkLoc(w->window->filep) = (union block *)fl;
+   MUTEX_LOCKID_CONTROLLED(MTX_EVENTWIN);
    if (is:null(lastEventWin)) {
       lastEventWin = w->window->filep;
       lastEvFWidth = FWIDTH(w);
       lastEvLeading = LEADING(w);
       lastEvAscent = ASCENT(w);
       }
+   MUTEX_UNLOCKID(MTX_EVENTWIN);
 }
 
 
@@ -1237,16 +1259,17 @@ static int gf_rem;                      /* remaining bytes in this block */
 struct palentry *bmp_paltbl(int n, int *colortable)
 {
    int i;
-   if (!(gf_paltbl=(struct palentry *)calloc(256, sizeof(struct palentry))))
+   struct palentry *pt;
+   if (!(pt=(struct palentry *)calloc(256, sizeof(struct palentry))))
       return NULL;
    for(i=0;i<n;i++) {
-      gf_paltbl[i].used = gf_paltbl[i].valid = 1;
-      gf_paltbl[i].transpt = 0;
-      gf_paltbl[i].clr.red = ((unsigned char)((char *)(colortable+i))[2]) * 257;
-      gf_paltbl[i].clr.green = ((unsigned char)((char *)(colortable+i))[1]) * 257;
-      gf_paltbl[i].clr.blue = ((unsigned char)((char *)(colortable+i))[0]) * 257;
+      pt[i].used = pt[i].valid = 1;
+      pt[i].transpt = 0;
+      pt[i].clr.red = ((unsigned char)((char *)(colortable+i))[2]) * 257;
+      pt[i].clr.green = ((unsigned char)((char *)(colortable+i))[1]) * 257;
+      pt[i].clr.blue = ((unsigned char)((char *)(colortable+i))[0]) * 257;
       }
-   return gf_paltbl;
+   return pt;
 }
 
 /*
@@ -1598,6 +1621,11 @@ int readGIF(char *filename, int p, struct imgdata *imd)
    {
    int r;
 
+   /*
+    * The reader and the writer keep their state in the gf_ statics, so
+    * one thread at a time may use them.
+    */
+   MUTEX_LOCKID_CONTROLLED(MTX_GIF);
    r = gfread(filename, p);                     /* read image */
 
    if (gf_prefix) {
@@ -1622,6 +1650,7 @@ int readGIF(char *filename, int p, struct imgdata *imd)
          free((pointer) gf_string);
          gf_string = NULL;
          }
+      MUTEX_UNLOCKID(MTX_GIF);
       return r;                                 /* return Failed or RunError */
       }
 
@@ -1629,6 +1658,9 @@ int readGIF(char *filename, int p, struct imgdata *imd)
    imd->height = gf_height;
    imd->paltbl = gf_paltbl;
    imd->data = gf_string;
+   gf_paltbl = NULL;                            /* the caller owns them now */
+   gf_string = NULL;
+   MUTEX_UNLOCKID(MTX_GIF);
 
    return Succeeded;                            /* return success */
    }
@@ -2588,9 +2620,14 @@ int writeBMP(wbp w, char *filename, int x, int y, int width, int height)
    if (strstr(filename, ".BMP")==NULL && strstr(filename,".bmp")==NULL)
       return NoCvt;
 
+   /*
+    * bmpwrite() uses the same gf_ statics as the GIF reader and writer.
+    */
+   MUTEX_LOCKID_CONTROLLED(MTX_GIF);
    r = bmpwrite(w, filename, x, y, width, height);
    if (gf_f) { fclose(gf_f); gf_f = NULL; }
    if (gf_string) { free((pointer)gf_string); gf_string = NULL; }
+   MUTEX_UNLOCKID(MTX_GIF);
    return r;
 }
 
@@ -2741,9 +2778,11 @@ int writeGIF(wbp w, char *filename, int x, int y, int width, int height)
    {
    int r;
 
+   MUTEX_LOCKID_CONTROLLED(MTX_GIF);            /* as in readGIF() */
    r = gfwrite(w, filename, x, y, width, height);
    if (gf_f) { fclose(gf_f); gf_f = NULL; }
    if (gf_string) { free((pointer)gf_string); gf_string = NULL; }
+   MUTEX_UNLOCKID(MTX_GIF);
    return r;
    }
 
@@ -3580,35 +3619,69 @@ int palnum(dptr d)
    }
 
 
-struct palentry *palsetup_palette;      /* current palette */
+/*
+ * paltables - the color table of each palette, made the first time the
+ * palette is used: c1 ... c6 at 1 ... 6, g2 ... g256 at 7 ... 261.
+ *
+ * Every thread shares these tables, so a table never changes once it is
+ * made, and a caller that marks the characters an image uses marks them
+ * in a copy.  MTX_PALETTE covers making a table and storing it here.
+ */
+#define PalIndex(p) ((p) > 0 ? (p) : 5 - (p))
+static struct palentry *paltables[PalIndex(-256) + 1];
+
+static struct palentry *palmake(int p);
 
 /*
- * palsetup(p) - set up palette for specified palette.
+ * palsetup(p) - return the color table of palette p, or NULL if there is
+ * no such palette or no memory for its table.  The table must not be
+ * changed.
  */
 struct palentry *palsetup(int p)
+   {
+   struct palentry *pal;
+
+   if (p == 0 || p > 6 || p < -256)
+      return NULL;
+   MUTEX_LOCKID(MTX_PALETTE);
+   if ((pal = paltables[PalIndex(p)]) == NULL)
+      pal = paltables[PalIndex(p)] = palmake(p);
+   MUTEX_UNLOCKID(MTX_PALETTE);
+   return pal;
+   }
+
+/*
+ * palfree() - free the color tables of all palettes.
+ */
+void palfree()
+   {
+   int i;
+
+   MUTEX_LOCKID(MTX_PALETTE);
+   for (i = 0; i < (int)ElemCount(paltables); i++) {
+      free(paltables[i]);
+      paltables[i] = NULL;
+      }
+   MUTEX_UNLOCKID(MTX_PALETTE);
+   }
+
+/*
+ * palmake(p) - make the color table of palette p.
+ */
+static struct palentry *palmake(int p)
    {
    int r, g, b, i, n, c;
    unsigned int rr, gg, bb;
    unsigned char *s = NULL, *t;
    double m;
-   struct palentry *e;
+   struct palentry *e, *pal;
 
-   static int palnumber;                /* current palette number */
+   pal = (struct palentry *)calloc(256, sizeof(struct palentry));
+   if (pal == NULL)
+      return NULL;
 
-   if (palnumber == p)
-      return palsetup_palette;
-   if (palsetup_palette == NULL) {
-      palsetup_palette =
-         (struct palentry *)malloc(256 * sizeof(struct palentry));
-      if (palsetup_palette == NULL)
-         return NULL;
-      }
-   palnumber = p;
-
-   for (i = 0; i < 256; i++)
-      palsetup_palette[i].valid = palsetup_palette[i].transpt = 0;
-   palsetup_palette[TCH1].transpt = 1;
-   palsetup_palette[TCH2].transpt = 1;
+   pal[TCH1].transpt = 1;
+   pal[TCH2].transpt = 1;
 
    if (p < 0) {                         /* grayscale palette */
       n = -p;
@@ -3619,27 +3692,27 @@ struct palentry *palsetup(int p)
       m = 1.0 / (n - 1);
 
       for (i = 0; i < n; i++) {
-         e = &palsetup_palette[*s++];
+         e = &pal[*s++];
          gg = 65535 * m * i;
          e->clr.red = e->clr.green = e->clr.blue = gg;
          e->valid = 1;
          e->transpt = 0;
          }
-      return palsetup_palette;
+      return pal;
       }
 
    if (p == 1) {                        /* special c1 palette */
       s = (unsigned char *)c1list;
       t = c1rgb;
       while ((c = *s++) != 0) {
-         e = &palsetup_palette[c];
+         e = &pal[c];
          e->clr.red   = 65535 * (((int)*t++) / 48.0);
          e->clr.green = 65535 * (((int)*t++) / 48.0);
          e->clr.blue  = 65535 * (((int)*t++) / 48.0);
          e->valid = 1;
          e->transpt = 0;
          }
-      return palsetup_palette;
+      return pal;
       }
 
    switch (p) {                         /* color cube plus extra grays */
@@ -3656,7 +3729,7 @@ struct palentry *palsetup(int p)
          gg = 65535 * m * g;
          for (b = 0; b < p; b++) {
             bb = 65535 * m * b;
-            e = &palsetup_palette[*s++];
+            e = &pal[*s++];
             e->clr.red = rr;
             e->clr.green = gg;
             e->clr.blue = bb;
@@ -3669,12 +3742,12 @@ struct palentry *palsetup(int p)
    for (g = 0; g < p * (p - 1); g++)
       if (g % p != 0) {
          gg = 65535 * m * g;
-         e = &palsetup_palette[*s++];
+         e = &pal[*s++];
          e->clr.red = e->clr.green = e->clr.blue = gg;
          e->valid = 1;
          e->transpt = 0;
          }
-   return palsetup_palette;
+   return pal;
    }
 
 /*
@@ -4022,7 +4095,29 @@ int wattrib(wbp w, char *s, long len, dptr answer, char * abuf, int abuflen)
       strncpy(abuf, s, lenattr);
       abuf[lenattr] = '\0';
 
+      a = si_s2i(attribs, abuf);
       if (lenval > 255) {
+         /*
+          * val holds 255 bytes.  Labels copy a longer value themselves,
+          * and attributes read from d take it whole; the rest fail.
+          * Unknown and read-only attributes still raise their errors.
+          */
+         switch (a) {
+            case A_ICONLABEL: case A_LABEL: case A_WINDOWLABEL:
+            case A_COL: case A_COLUMNS: case A_DX: case A_DY:
+            case A_HEIGHT: case A_ICONIMAGE: case A_LEADING: case A_LINES:
+            case A_LINEWIDTH: case A_POINTERCOL: case A_POINTERROW:
+            case A_POINTERX: case A_POINTERY: case A_ROW: case A_ROWS:
+            case A_SELECTION: case A_TEXTURE: case A_WIDTH: case A_X:
+            case A_Y:
+            case A_DEPTH: case A_DISPLAYHEIGHT: case A_DISPLAYWIDTH:
+            case A_FHEIGHT: case A_FWIDTH: case A_ASCENT: case A_DESCENT:
+            case -1:
+               break;
+            default:
+               return Failed;
+            }
+         val[0] = '\0';
          StrLen(d) = lenval;
          StrLoc(d) = mid;
          }
@@ -4033,7 +4128,7 @@ int wattrib(wbp w, char *s, long len, dptr answer, char * abuf, int abuflen)
          StrLoc(d) = val;
          }
 
-      switch (a = si_s2i(attribs, abuf)) {
+      switch (a) {
       case A_LINES: case A_ROWS: {
          if (!cnv:C_integer(d, tmp))
             return Failed;
@@ -4206,21 +4301,31 @@ int wattrib(wbp w, char *s, long len, dptr answer, char * abuf, int abuflen)
          break;
          }
       case A_ICONIMAGE: {
-         if (!val[0]) return Failed;
+         if (StrLen(d) == 0) return Failed;
          AttemptAttr(seticonimage(w, &d));
          break;
          }
-      case A_ICONLABEL: {
-         AttemptAttr(seticonlabel(w, val));
+      case A_ICONLABEL:
+      case A_LABEL:
+      case A_WINDOWLABEL: {
+         char *lab = val;
+         if (lenval > 255) {
+            if ((lab = malloc(lenval + 1)) == NULL)
+               ReturnErrNum(305, RunError);
+            memcpy(lab, mid, lenval);
+            lab[lenval] = '\0';
+            }
+         if (a == A_ICONLABEL)
+            r = seticonlabel(w, lab);
+         else
+            r = setwindowlabel(w, lab);
+         if (lab != val)
+            free(lab);
+         AttemptAttr(r);
          break;
          }
       case A_ICONPOS: {
          AttemptAttr(seticonpos(w,val));
-         break;
-         }
-      case A_LABEL:
-      case A_WINDOWLABEL: {
-         AttemptAttr(setwindowlabel(w, val));
          break;
          }
       case A_CURSOR: {
@@ -4241,7 +4346,8 @@ int wattrib(wbp w, char *s, long len, dptr answer, char * abuf, int abuflen)
 #elif defined(SDLGraphics)
          /*
           * SDL text is always antialiased, with the faces and sizes the
-          * X11 backend's aa=on uses, so either setting leaves it so.
+          * X11 backend's aa=on uses (on MS Windows, those of MS Windows
+          * graphics), so either setting leaves it so.
           * Accept the words setaa() accepts, so programs written for
           * X11 run unchanged.
           */
@@ -4857,23 +4963,37 @@ int wattrib(wbp w, char *s, long len, dptr answer, char * abuf, int abuflen)
          geticonic(w, abuf);
          MakeStr(abuf, strlen(abuf), answer);
          break;
+      /*
+       * Another thread may set these strings meanwhile and free the old
+       * ones, so copy them under the lock the setters take.
+       */
       case A_ICONIMAGE:
+         winrsc_lock();
          if (ICONFILENAME(w) != NULL)
-            sprintf(abuf, "%s", ICONFILENAME(w));
+            snprintf(abuf, abuflen, "%s", ICONFILENAME(w));
          else *abuf = '\0';
+         winrsc_unlock();
          MakeStr(abuf, strlen(abuf), answer);
          break;
       case A_ICONLABEL:
-         if (ICONLABEL(w) != NULL)
-            sprintf(abuf, "%s", ICONLABEL(w));
-         else return Failed;
+         winrsc_lock();
+         if (ICONLABEL(w) == NULL) {
+            winrsc_unlock();
+            return Failed;
+            }
+         snprintf(abuf, abuflen, "%s", ICONLABEL(w));
+         winrsc_unlock();
          MakeStr(abuf, strlen(abuf), answer);
          break;
       case A_LABEL:
       case A_WINDOWLABEL:
-         if (WINDOWLABEL(w) != NULL)
-            sprintf(abuf,"%s", WINDOWLABEL(w));
-         else return Failed;
+         winrsc_lock();
+         if (WINDOWLABEL(w) == NULL) {
+            winrsc_unlock();
+            return Failed;
+            }
+         snprintf(abuf, abuflen, "%s", WINDOWLABEL(w));
+         winrsc_unlock();
          MakeStr(abuf, strlen(abuf), answer);
          break;
       case A_ICONPOS: {
@@ -5474,16 +5594,15 @@ char child_window_generic(wbp w, wbp wp, int child_window)
     * allocate a window state, and a context
     */
 
-   Protect(w->window = alc_winstate(), { free_binding(w); return 0; });
-   ws = w->window;
+   Protect(ws = alc_winstate(), { free_binding(w); return 0; });
+   bind_window(w, ws);
    ws->display = wd;
     CLRTITLEBAR(ws);
-   Protect(w->context = alc_context(w), { free_binding(w); return 0; });
-
-   wc = w->context;
+   Protect(wc = alc_context(w), { free_binding(w); return 0; });
+   bind_context(w, wc);
    wc->display = wd;
 
-   wd->refcount++;
+   GRFX_INCREF(wd);
 
    ws->listp.dword = D_List;
    BlkLoc(ws->listp) = (union block *) alclist(0, MinListSlots);
@@ -5491,13 +5610,15 @@ char child_window_generic(wbp w, wbp wp, int child_window)
 
    ws->children=NULL;
    ws->parent = wp;
-   wp->refcount++;
 
    curr = (struct wbind_list *) malloc(sizeof(struct wbind_list));
    curr->child = w;
+   winrsc_lock();                       /* threads may share the parent */
+   wp->refcount++;
    curr->next = wp->window->children;
    wp->window->children = curr;
    w->refcount++;
+   winrsc_unlock();
 
    /*
     * some attributes of the context determine window defaults
@@ -5510,12 +5631,13 @@ char child_window_generic(wbp w, wbp wp, int child_window)
                return 0;
       }
    if (child_window >= CHILD_WINTEXTURE ){
-      wtp wt = &(ws->display->stex[ws->texindex]);
+      wtp wt;
+      ws->texindex = child_window - CHILD_WINTEXTURE;
+      wt = &(ws->display->stex[ws->texindex]);
       ws->height = wt->height;
       ws->width  = wt->width;
       ws->y = 0;
       ws->x = 0;
-      ws->texindex = child_window - CHILD_WINTEXTURE;
       ws->type = TEXTURE_WSTATE;
       wc->is_3D = 0;
       wc->buffermode = 1;

@@ -273,6 +273,10 @@ int             findline_p      (word *ipc_in, struct progstate *);
 int             findloc         (word *ipc_in);
 int             findsyntax      (word *ipc_in);
 int             fldlookup       (struct b_record *rec, const char * const fld);
+#if COMPILER
+int             view_fldlookup  (struct b_record **rp, const char * const fld);
+int             view_self       (dptr dp);
+#endif                                  /* COMPILER */
 void            fpetrap         (void);
 
 int             getenv_r        (const char *name, char *buf, size_t len);
@@ -517,6 +521,8 @@ int checkOpenConsole( FILE *w, char *s );
     */
    wcp  alc_context     (wbp w);
    wbp  alc_wbinding    (void);
+   void winrsc_lock     (void);
+   void winrsc_unlock   (void);
    wsp  alc_winstate    (void);
    int  atobool         (char *s);
    void c_push          (dptr l,dptr val);  /* in fstruct.r */
@@ -531,6 +537,7 @@ int checkOpenConsole( FILE *w, char *s );
    char *getselection   (wbp w, char *buf);
    void gotorc          (wbp w,int r,int c);
    void gotoxy          (wbp w, int x, int y);
+   void palfree         (void);
    struct palentry *palsetup(int p);
    int  palnum          (dptr d);
    int  parsecolor      (wbp w, char *s, long *r, long *g, long *b, long *a);
@@ -569,6 +576,9 @@ int checkOpenConsole( FILE *w, char *s );
    int  writeBMP        (wbp w, char *filename,
                           int x, int y, int width, int height);
    int  xyrowcol        (dptr dx);
+   void set_lasteventwin(dptr d);
+   void bind_window     (wbp w, wsp ws);
+   void bind_context    (wbp w, wcp wc);
 
    /*
     * graphics implementation routines supplied for each platform
@@ -593,7 +603,7 @@ int checkOpenConsole( FILE *w, char *s );
    void free_mutable    (wbp w, int mute_index);
    int  free_window     (wsp ws);
    void freecolor       (wbp w, char *s);
-   char *get_mutable_name (wbp w, int mute_index);
+   int  get_mutable_name (wbp w, int mute_index, char *buf, int n);
    void getbg           (wbp w, char *answer);
    void getcanvas       (wbp w, char *s);
    int  getdefault      (wbp w, char *prog, char *opt, char *answer);
@@ -634,6 +644,7 @@ int checkOpenConsole( FILE *w, char *s );
    int  readimage       (wbp w, char *filename, int x, int y, int *status);
    int  rebind          (wbp w, wbp w2);
    int  set_mutable     (wbp w, int i, char *s);
+   int  set_mutable_name (wbp w, int mute_index, char *s);
    int  setbg           (wbp w, char *s);
    int  setcanvas       (wbp w, char *s);
    void setclip         (wbp w);
@@ -712,24 +723,28 @@ int checkOpenConsole( FILE *w, char *s );
       int       handle_misc             (wdp display, wbp w);
       wdp       alc_display             (char *s);
       void      free_display            (wdp wd);
+      wdp       next_display            (wdp wd);
       wfp       alc_font                (wbp w, char **s);
       wfp       tryfont                 (wbp w, char *s, int use_xft);
-      wclrp     alc_rgb                 (wbp w, char *s, unsigned int r,
+      int       alc_rgb                 (wbp w, char *s, unsigned int r,
                                            unsigned int g, unsigned int b,
                                            int is_iconcolor);
-      wclrp     alc_rgb2                (wbp w, char *s, unsigned int r,
+      int       alc_rgb2                (wbp w, char *s, unsigned int r,
                                            unsigned int g, unsigned int b);
-      wclrp     alc_rgbTrueColor        (wbp w,unsigned long r,
+      unsigned long truecolor_pixel     (wbp w, unsigned long r,
                                            unsigned long g, unsigned long b);
       int       alc_centry              (wdp wd);
       int       buckinsert              (wdp wd, wclrp wc);
       int       buckdelete              (wdp wd, wclrp wc);
       int       ensure_wcolor           (int *numColors, int *sizColors,
                                            int **theColors, int limit);
-      wclrp     alc_color               (wbp w, char *s);
+      int       alc_color               (wbp w, char *s);
+      void      xcolors_lock            (void);
+      void      xcolors_unlock          (void);
       void      copy_colors             (wbp w1, wbp w2);
       void      free_xcolor             (wbp w, unsigned long c);
       void      free_xcolors            (wbp w, int extent);
+      void      free_ws_xcolors         (wsp ws, wcp wc, int extent);
       int       go_virtual              (wbp w);
       int       resizePixmap            (wbp w, int width, int height);
       void      wflushall               (void);
@@ -745,7 +760,7 @@ int checkOpenConsole( FILE *w, char *s );
       void      xft_fit_fixed           (Display *dpy, int scr);
       XftFont  *xft_open                (Display *dpy, int scr, char *name);
       void      xft_trim_cell           (Display *dpy, XftFont *f, char *name,
-                                         int *asc, int *desc);
+                                         int *asc, int *desc, int *lift);
       int       xft_maxwidth            (Display *dpy, XftFont *f, int core);
       int       xft_core                (char *name);
 #endif                                  /* HAVE_LIBXFT */
@@ -943,6 +958,7 @@ int checkOpenConsole( FILE *w, char *s );
       /* the console window of the GUI build */
       void waitkey(FILE *w);
       void closelog();
+      int playmedia             (wbp w, char *s);
 #endif                          /* SDLWindows */
 
 #endif                                  /* Graphics */
