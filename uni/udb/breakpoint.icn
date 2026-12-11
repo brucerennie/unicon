@@ -528,7 +528,7 @@ method cmdClear(cmd)
             }
          else {
             DState.State := ERROR
-            msg := "\n   Could not find procedure \""||arg||"\""
+            msg := "\n   Could not find procedure \"" || arg || "\"" ||
                    "\n   Please try again"
             setResultTable(resultTable, "Could not find procedure "||arg, "__false__", msg)
             DState.Write(resultTable)
