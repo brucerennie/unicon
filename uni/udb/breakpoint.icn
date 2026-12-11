@@ -551,7 +551,7 @@ method cmdClear(cmd)
          fname := cmd[3]
       else {
          DState.State := ERROR
-         msg := "\n   Could not find file \""||cmd[3]||"\""
+         msg := "\n   Could not find file \"" || cmd[3] || "\"" ||
                 "\n   Please try again"
          setResultTable(resultTable, "Could not find file "||cmd[3], "__false__", msg)
          DState.Write(resultTable)
