@@ -1,5 +1,6 @@
+srcdir ?= .
 
-include ../Makedefs
+include $(srcdir)/../Makedefs
 
 # pty_uni needs PTY I/O and multitasking (see pty_uni.icn / runtime).  Omit when either
 # feature is unavailable (e.g. --enable-thin disables multiple programs).  See feature.h:
@@ -8,7 +9,7 @@ SKIP=
 UCFEAT := $(shell $(UC) -features 2>/dev/null)
 ifneq ($(UCFEAT),)
 ifeq ($(findstring pseudo terminals,$(UCFEAT)),)
-SKIP += pty_uni
+SKIP += pty_uni ptyend
 else
 ifeq ($(findstring multiple programs,$(UCFEAT)),)
 SKIP += pty_uni
@@ -18,9 +19,18 @@ endif
 ifeq ($(findstring secure shell,$(UCFEAT)),)
 SKIP += ssh
 endif
+# msghttp, msgpop and msgsmtp need the "messaging" feature (open() mode
+# "m"), and msgpop and msgsmtp run their servers in a thread.
+ifeq ($(findstring messaging,$(UCFEAT)),)
+SKIP += msghttp msgpop msgsmtp
+else
+ifeq ($(findstring concurrent threads,$(UCFEAT)),)
+SKIP += msgpop msgsmtp
+endif
+endif
 endif
 
-TARGETS=$(patsubst %.icn,%,$(wildcard *.icn))
+TARGETS=$(patsubst %.icn,%,$(notdir $(wildcard $(srcdir)/*.icn)))
 
 # A small string region makes ssh.icn's live checks see a collection
 # during open(), so attribute values that do not survive one show up.
@@ -32,6 +42,7 @@ IGNORE=
 # stubs POSIX pieces (see src/runtime/fxposix.ri).  Re-enable when the runtime or test is fixed.
 #
 #   pty_uni     Needs PTY + multitasking (SKIP above already); not Windows-specific only.
+#   ptyend      The NT pty runs a command with CreateProcess, not on a pty.
 #   tcp, udp    Use fork() for client/server; need fork on NT or rewrite with threads/one process.
 #   wait        fork + wait + signals (SIGTERM, SIGSTOP); mostly Unix semantics.
 #   fork        Exercises fork(); stubbed on NT (immediate fail).
@@ -46,8 +57,10 @@ IGNORE=
 #   iconxbeside Tests the Unix shell header of icode files only.
 #   trapsig     fork() and SIGUSR1.
 #   trapedge    fork(), kill() and SIGUSR1/SIGURG.
+#   sockreuse   Checks the UNIX listener defaults (reuseaddr=yes) and the
+#               UNIX text of EADDRINUSE.
 #
-WINSKIP=pty_uni tcp wait fork fdup filepair kill pipe-select select udp uxsocket rusage pktinfo sockline iconxbeside trapsig trapedge
+WINSKIP=pty_uni ptyend tcp wait fork fdup filepair kill pipe-select select udp uxsocket rusage pktinfo sockline iconxbeside trapsig trapedge sockreuse
 
 # iconc still runs a trapped signal's handler inside the OS signal
 # handler: compiled code has no instruction loop where it could wait.
@@ -59,7 +72,7 @@ BSDSKIP=pty_uni uxsocket
 Test:  DoTest
 
 
-include ../Makefile.test
+include $(srcdir)/../Makefile.test
 
 
 Icont Test-icont:

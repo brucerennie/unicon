@@ -122,23 +122,35 @@ $endif
 end
 
 procedure response(fi, skipstr, responsestr)
-   local line, cntskip
+   local line, skipped, i, t
+   static pending
+   initial pending := ""
 
-   line := ""
-   cntskip := 0
+   # ready() gives all that is waiting, so what comes after responsestr
+   # in the same piece is kept for the next call
+   line := pending
+   pending := ""
 
-   # keep track of time and don't wait for more than
-   # 2.5 CPU seconds for a response
-   t:=&time
+   # Give up when the target process has been silent for 3 minutes of
+   # clock time.  On a slow emulated machine, with other test suites
+   # running beside this one, udb went quiet for over 30 seconds in the
+   # middle of echoing a command.  Three waits stay under the test's
+   # 10 minute limit.
+   t:=&now
    repeat {
-       if line ||:= ready(fi) then {
-           if find(skipstr, line) & cntskip = 0 then {
-                cntskip +:= 1
-                line := ""
+       if /skipped & i := find(skipstr, line) then {
+           line := line[i + *skipstr:0]
+           skipped := 1
            }
-           t:=&time # target process is still talking to us
-        }
-       if find(responsestr, line) | (&time-t>2500) then break
+       if \skipped & i := find(responsestr, line) then {
+           pending := line[i + *responsestr:0]
+           return line[1:i + *responsestr]
+           }
+       if &now-t>180 then break
+       if line ||:= ready(fi) then
+           t:=&now # target process is still talking to us
+       else
+           delay(10)
    }
    return line
 end
