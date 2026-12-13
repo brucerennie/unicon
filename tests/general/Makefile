@@ -1,9 +1,10 @@
+srcdir ?= .
 #  Makefile for testing Icon
 
-include ../Makedefs
+include $(srcdir)/../Makedefs
 
 SAMPLES = btrees diffwrds kross meander prefix recogn roman sieve wordcnt
-TARGETS=$(patsubst %.icn,%,$(wildcard *.icn))
+TARGETS=$(patsubst %.icn,%,$(notdir $(wildcard $(srcdir)/*.icn)))
 
 # Do not include these tests in standard testing
 SKIP=
@@ -33,13 +34,15 @@ WINSKIP=cfuncs deeprec ansiscr ansilink
 # Do the tests
 Test: DoTest
 
-include ../Makefile.test
+include $(srcdir)/../Makefile.test
 
 # Default BLKSIZE follows host RAM (src/runtime/init.r); pin it so &collections match stand/gc2.std.
 GC2_BLKSIZE ?= 1000000
 gc2: TEST_ENV := BLKSIZE=$(GC2_BLKSIZE)
 # gcarray needs one block region, so a short region forces a collection.
 gcarray: TEST_ENV := BLKSIZE=4000000
+# No audio device: SDL and OpenAL find no driver.
+audionodev: TEST_ENV := SDL_AUDIO_DRIVER=none ALSOFT_DRIVERS=none
 
 
 Icont Test-icont:
