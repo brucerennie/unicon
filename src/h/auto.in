@@ -245,6 +245,9 @@
 /* Define to 1 if you have lib ssl */
 #undef HAVE_LIBSSL
 
+/* Define to 1 to print the C stack of a fault with libunwind. */
+#undef HAVE_LIBUNWIND
+
 /* Define to 1 if you have the `voip' library (-lvoip). */
 #undef HAVE_LIBVOIP
 
@@ -580,6 +583,9 @@
 
 /* Sun platform */
 #undef SUN
+
+/* Step to-by and ! inside the interpreter */
+#undef StacklessGenerators
 
 /* Define to 1 if your <sys/time.h> declares `struct tm'. */
 #undef TM_IN_SYS_TIME
