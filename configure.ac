@@ -174,6 +174,10 @@ AC_ARG_ENABLE([ssl],
 AC_ARG_ENABLE([ssh],
 	[AS_HELP_STRING([--disable-ssh], [No SSH support])],
 			[ssh=$enableval], [ssh=on])
+
+AC_ARG_ENABLE([ffi],
+	[AS_HELP_STRING([--disable-ffi], [No foreign function interface (libffi)])],
+			[ffi=$enableval], [ffi=on])
 AC_ARG_ENABLE([audio],
 	[AS_HELP_STRING([--disable-audio], [No audio support])],
 			[audio=$enableval], [audio=on])
@@ -198,6 +202,9 @@ AC_ARG_ENABLE([iconcurrency],
 AC_ARG_ENABLE([ovld],
 	[AS_HELP_STRING([--enable-ovld], [Enable operator overloading])],
 			[ovld=yes], [ovld=no])
+AC_ARG_ENABLE([stackless-generators],
+	[AS_HELP_STRING([--enable-stackless-generators], [Step to-by and ! inside the interpreter, off the C stack])],
+			[stacklessgen=$enableval], [stacklessgen=no])
 
 AC_ARG_ENABLE([udbtools],
 	[AS_HELP_STRING([--enable-udbtools], [Enable Unicon debugger tools])],
@@ -972,6 +979,10 @@ if test "x$thin" = "xyes"; then
       ssh=no
    fi
 
+   if test "x$ffi" = "xon"; then
+      ffi=no
+   fi
+
    if test "x$multiprograms" = "xon"; then
       multiprograms=no
    fi
@@ -1052,6 +1063,10 @@ fi
 
 if test "x$ovld" = "xyes"; then
   AC_DEFINE([OVLD], [1], [Enable Operator Overloading])
+fi
+
+if test "x$stacklessgen" = "xyes"; then
+  AC_DEFINE([StacklessGenerators], [1], [Step to-by and ! inside the interpreter])
 fi
 #AM_CONDITIONAL([GRAPHICS], [test x$graphics = xyes])
 
@@ -1465,6 +1480,10 @@ if ! test "x$ssh" = "xno" ; then
    CHECK_LIBSSH()
 fi
 
+if ! test "x$ffi" = "xno" ; then
+   CHECK_LIBFFI()
+fi
+
 # autoconf does this too late, so just do it now...
 test "x$prefix" = xNONE && prefix=$ac_default_prefix
 test "x$exec_prefix" = xNONE && exec_prefix='${prefix}'
@@ -1826,6 +1845,21 @@ else
   sshtmp=" ! SSH"
 fi
 
+# want ffi
+if test "x$ffi" = "xyes" || test "x$ffi" = "xon" ; then
+  if test "x$cv_libffi"      = "xyes" ; then
+     ffitmp=" + FFI                : +ffi"
+  else
+     if test "x$ffi" = "xyes" ; then
+        AC_MSG_ERROR("ffi requires libffi-dev or equivalent")
+     fi
+     ffitmp=" - FFI                : -ffi"
+  fi
+else
+#disabled ffi
+  ffitmp=" ! FFI"
+fi
+
 revision=`UNICON_TOP_BUILDDIR="$ac_pwd" "$srcdir/config/scripts/version.sh" "revision"`
 
 san_summary=""
@@ -1870,6 +1904,7 @@ $vtmp
 $dtmp
 $stmp
 $sshtmp
+$ffitmp
 EOF
 
 
@@ -1903,6 +1938,12 @@ if test "x$ovld" = "xyes"  ||  test "x$ovld" = "xon" ; then
   echo " + Overloading" >> unicon-config.log
 else
   echo " ! Overloading" >> unicon-config.log
+fi
+
+if test "x$stacklessgen" = "xyes" ; then
+  echo " + Stackless generators" >> unicon-config.log
+else
+  echo " ! Stackless generators" >> unicon-config.log
 fi
 
 cat unicon-config.log
