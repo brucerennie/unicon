@@ -170,6 +170,9 @@
 /* define to 1 if you have dlopen */
 #undef HAVE_LIBDL
 
+/* Define to 1 if you have lib ffi */
+#undef HAVE_LIBFFI
+
 /* Define to 1 if you have lib fontconfig */
 #undef HAVE_LIBFONTCONFIG
 
@@ -583,6 +586,9 @@
 
 /* Sun platform */
 #undef SUN
+
+/* Step to-by and ! inside the interpreter */
+#undef StacklessGenerators
 
 /* Define to 1 if your <sys/time.h> declares `struct tm'. */
 #undef TM_IN_SYS_TIME

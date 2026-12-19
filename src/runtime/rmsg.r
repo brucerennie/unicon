@@ -16,6 +16,7 @@ static Tpexcept_f tpexcept;
 jmp_buf Mexceptbuf;
 int Mexceptjmp;
 int Merror;
+int Mconnerrno;                         /* errno of a failed connect, or 0 */
 
 /* Size of header array */
 #define HDRSIZE 8192
@@ -59,6 +60,11 @@ int Mexcept(int e, void* obj, Tpdisc_t* disc)
 
    if (e == TP_ESERVER)
       set_errortext_detail(1212, (char *)obj);
+#if !NT
+   /* Windows sockets report through WSAGetLastError(), not errno. */
+   if (e == TP_ECONNECT)
+      Mconnerrno = errno;
+#endif                                  /* !NT */
 
    if (disc == NULL) {
       Merror = e;
@@ -106,6 +112,7 @@ struct MFile* Mopen(URI* puri, dptr attr, int nattr, int shortreq,
    disc->exceptf = Mexcept;
 
    Merror = 0;
+   Mconnerrno = 0;
    Mexceptjmp = 1;
    if ((exception = setjmp(Mexceptbuf)) != 0) {
       Merror = exception;
@@ -173,7 +180,9 @@ void Mhttp(struct MFile* mf, dptr attr, int nattr)
 
    int need_user_agent = 1;
    int need_host = 1;
+   int need_connection = 1;
    int hleft = HDRSIZE;
+   int method = 0;
 
    Tprequest_t req;
 
@@ -190,6 +199,20 @@ void Mhttp(struct MFile* mf, dptr attr, int nattr)
    for (i=0; i<nattr; i++) {
       if (!cnv:C_string(attr[i], s)) {
          abort();
+         }
+      /*
+       * method=VERB names the request method; it is not a header.
+       */
+      if (strncasecmp(s, "method=", 7) == 0) {
+         if (strcasecmp(s + 7, "GET") == 0) method = GET;
+         else if (strcasecmp(s + 7, "HEAD") == 0) method = HEAD;
+         else if (strcasecmp(s + 7, "POST") == 0) method = POST;
+         else if (strcasecmp(s + 7, "PUT") == 0) method = PUT;
+         else {
+            Mexcept(1207, NULL, NULL);
+            return;
+            }
+         continue;
          }
       colon = Mattrtoheader(header, &hleft, s, buf, sizeof(buf));
       if (colon == NULL) {
@@ -221,6 +244,10 @@ void Mhttp(struct MFile* mf, dptr attr, int nattr)
             case H_USER_AGENT:
                need_user_agent = 0;
                break;
+
+            case H_CONNECTION:
+               need_connection = 0;
+               break;
             }
       }
 
@@ -243,6 +270,21 @@ void Mhttp(struct MFile* mf, dptr attr, int nattr)
       Maddtoheader(header, "\r\n", 2, &hleft);
       }
 
+   /*
+    * One request per connection: the body ends when the server closes
+    * it, as with HTTP/1.0.
+    */
+   if (need_connection) {
+      Maddtoheader(header, "Connection: close\r\n", 19, &hleft);
+      }
+
+   if (method)
+      req.type = method;
+
+   if (hleft == 0) {                    /* the header did not fit */
+      Mexcept(1207, NULL, NULL);
+      return;
+      }
    req.header = header;
 
    tp_begin(mf->tp, &req);
@@ -721,6 +763,10 @@ void Msmtp(struct MFile* mf, dptr attr, int nattr)
       }
 
    Maddtoheader(header, "\r\n", 2, &hleft);
+   if (hleft == 0) {                    /* the header did not fit */
+      Mexcept(1207, NULL, NULL);
+      return;
+      }
    req.header = header;
    tp_begin(mf->tp, &req);
    MFSTATE(mf, CONNECTED | WRITING);
@@ -817,10 +863,17 @@ char *Mattrtoheader(char header[HDRSIZE], int *nleft, char *s,
    return value;
 }
 
+/*
+ * Append slen bytes of s to the header.  If they do not fit, nothing
+ * more is added and *nleft becomes 0, which the caller reports.
+ */
 char *Maddtoheader(char header[HDRSIZE], const char* s, int slen, int* nleft)
 {
    if (slen < 0) return header;
-   if (slen >= *nleft) if (0 >= (slen = *nleft - 1)) return header;
+   if (slen >= *nleft) {
+      *nleft = 0;
+      return header;
+      }
 
    memcpy(&header[HDRSIZE - *nleft], s, slen);
    *nleft -= slen;
@@ -830,6 +883,7 @@ char *Maddtoheader(char header[HDRSIZE], const char* s, int slen, int* nleft)
 
 stringint headers[] = {
    { 0,              NUMHEADERS     },
+   { "connection",   H_CONNECTION   },
    { "content-type", H_CONTENT_TYPE },
    { "from",         H_FROM         },
    { "host",         H_HOST         },
