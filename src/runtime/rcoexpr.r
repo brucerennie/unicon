@@ -14,6 +14,7 @@ static continuation coexpr_fnc;
 void tlschain_add(struct threadstate *tstate, struct b_coexpr *cp);
 void tlschain_unlink(struct threadstate *tstate);
 void tlschain_remove(struct threadstate *tstate);
+void tlschain_reap(void);
 static void release_thread_tstate(struct b_coexpr *cp);
 
 #define TRANSFER_KLEVEL(ncp, ccp) do {                                  \
@@ -233,22 +234,18 @@ int co_chng(struct b_coexpr *ncp,
     */
    if (first == 0) {
       unsigned long spin;
-      size_t dflt = 0, want;
-      pthread_attr_t attr;
+      size_t want;
       /*
-       * The thread's stack is the co-expression's C stack.  A thread
-       * gets 256K of it by default on Haiku and 512K on macOS, less than
-       * a co-expression has with a native switch, so give it the
-       * co-expression stack size (COEXPSIZE) where that is more.  The
-       * size is rounded up to 64K, a multiple of any page size: macOS
-       * refuses one that is not, and the thread would get the default.
+       * The thread's stack is the co-expression's C stack.  Ask for the
+       * co-expression size (COEXPSIZE), rounded up to 64K, a multiple of
+       * any page size.  THREAD_CREATE raises that to PTHREAD_STACK_MIN
+       * when the platform requires more.  Leaving the size unset used the
+       * pthread default, 8MB on Linux, and a finished thread keeps that
+       * mapping until it is joined.  A few hundred of those do not fit in
+       * a 32-bit address space.
        */
       want = ((size_t)stksize + 0xFFFF) & ~(size_t)0xFFFF;
-      if (pthread_attr_init(&attr) == 0) {
-         pthread_attr_getstacksize(&attr, &dflt);
-         pthread_attr_destroy(&attr);
-         }
-      CREATE_CE_THREAD(ncp, (want > dflt ? want : 0), "co_chng()");
+      CREATE_CE_THREAD(ncp, want, "co_chng()");
       for (spin = 0; ncp->tstate == NULL; spin++) {
          if (spin > 60000000UL)
             syserr("co_chng: ncp->tstate not set (thread init failed?)");
@@ -537,13 +534,21 @@ int co_chng(struct b_coexpr *ncp,
        * switch unless that combination is tightened elsewhere.
        * Kywd_err (&error) and Kywd_trc (&trace) live in progstate.  Mirror the rest
        * of the keyword/scanner TLS that native coswitch shares through one tstate.
+       * Only within a program: native coswitch gives each program its own
+       * tstate (see ENTERPSTATE above), so &subject etc. stay apart.
        */
-      if (ccp->tstate && ncp->tstate && ccp->tstate != ncp->tstate) {
+      if (ccp->tstate && ncp->tstate && ccp->tstate != ncp->tstate
+#ifdef MultiProgram
+          && ccp->program == ncp->program
+#endif                                  /* MultiProgram */
+          ) {
          struct threadstate *const from = ccp->tstate;
          struct threadstate *const to = ncp->tstate;
          to->ksub = from->ksub;
          to->Kywd_pos = from->Kywd_pos;
          to->Kywd_ran = from->Kywd_ran;
+         to->Rng_engine = from->Rng_engine;
+         to->Rng_lcg = from->Rng_lcg;
          to->K_errornumber = from->K_errornumber;
          to->K_errortext = from->K_errortext;
          to->K_errorvalue = from->K_errorvalue;
@@ -921,7 +926,10 @@ void *nctramp(void *arg)
 
    init_threadstate(curtstate);
    tlschain_add(curtstate, ce);
+   rng_inherit(curtstate, ce);          /* the creator's engine, if any */
+#host #ifdef PTHREAD_CANCEL_ENABLE
    pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL);
+#host #endif                            /* PTHREAD_CANCEL_ENABLE */
 
    k_level = ce->tmplevel;
    if (ce->title != T_Coexpr) {
@@ -1571,6 +1579,8 @@ void init_end(struct init_clause *c)
 }
 #endif                                  /* ConcurrentCOMPILER */
 
+static struct threadstate *tstate_dead;   /* removed, not yet freed */
+
 void tlschain_remove(struct threadstate *tstate)
 {
    if (!tstate || !tstate->prev) return;
@@ -1578,7 +1588,26 @@ void tlschain_remove(struct threadstate *tstate)
    tlschain_unlink(tstate);
    if (tstate->c && tstate->c->isProghead) return;
 
-   free(tstate);
+   /*
+    * Only the collector removes a tstate, and the descriptors it marked
+    *  in this tstate are still adjusted after the sweep, so free it once
+    *  the collection is over (tlschain_reap()).
+    */
+   tstate->next = tstate_dead;
+   tstate_dead = tstate;
+}
+
+/*
+ * Free the thread states that tlschain_remove() took off the chain.
+ */
+void tlschain_reap(void)
+{
+   struct threadstate *t;
+
+   while ((t = tstate_dead) != NULL) {
+      tstate_dead = t->next;
+      free(t);
+      }
 }
 
 /*
@@ -1838,6 +1867,7 @@ void handle_thread_error(int val, int func, char* msg)
 #endif
             break;
          }
+      break;
 
    case FUNC_COND_INIT:
          fprintf(stderr, "cond init error-%s\n ", msg);
