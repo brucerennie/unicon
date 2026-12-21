@@ -15,7 +15,7 @@ AH_BOTTOM([#endif          /* __AUTO_CONFIG_H  */])
 #AC_CANONICAL_TARGET
 
 case $host_cpu in
-    *armv7* | *armv6* | *aarch32*)
+    *armv7* | *armv6* | *armv8l* | *aarch32*)
         unicon_cpu="arm_32"
         ARCHBITS="32"
         AC_DEFINE([ARM], [1], [ARM platform])
@@ -202,9 +202,9 @@ AC_ARG_ENABLE([iconcurrency],
 AC_ARG_ENABLE([ovld],
 	[AS_HELP_STRING([--enable-ovld], [Enable operator overloading])],
 			[ovld=yes], [ovld=no])
-AC_ARG_ENABLE([stackless-generators],
-	[AS_HELP_STRING([--enable-stackless-generators], [Step to-by and ! inside the interpreter, off the C stack])],
-			[stacklessgen=$enableval], [stacklessgen=no])
+AC_ARG_ENABLE([inline-generators],
+	[AS_HELP_STRING([--disable-inline-generators], [Run to-by and ! as C functions on the C stack])],
+			[inlinegen=$enableval], [inlinegen=yes])
 
 AC_ARG_ENABLE([udbtools],
 	[AS_HELP_STRING([--enable-udbtools], [Enable Unicon debugger tools])],
@@ -637,7 +637,7 @@ case $unicon_host in
       LDDYN="$LDDYN $ARCHFLAG "
       CFDYN="$CFDYN $ARCHFLAG "
       RLINK="-rdynamic -Wl,-E "
-      RLIBS="-ldl -lcrypt "
+      RLIBS="-ldl "
         ;;
      *solaris*)
 	;;
@@ -667,8 +667,9 @@ case $unicon_host in
        DASHG="-G"
        LDFLAGS="$LDFLAGS --static -mnop-fun-dllimport -mwin32 -DPTW32_STATIC_LIB "
        CPPFLAGS="$CPPFLAGS --static -mnop-fun-dllimport -mwin32 -DPTW32_STATIC_LIB "
-       # crypt32 is required when statically linking OpenSSL (and thus libssh).
-       LIBS="$LIBS -lgdi32 -lws2_32 -liphlpapi -lcrypt32"
+       # crypt32 and bcrypt are required when statically linking OpenSSL
+       # (and thus libssh): bcrypt supplies BCryptGenRandom.
+       LIBS="$LIBS -lgdi32 -lws2_32 -liphlpapi -lcrypt32 -lbcrypt"
 
        WSTKLDFLAG="-Xlinker --stack -Xlinker 8192000"
        WGLIBS="-lopengl32 -lglu32 -lkernel32 -luser32 -lgdi32 -lcomdlg32 -lwinmm"
@@ -994,7 +995,7 @@ AC_CHECK_FUNCS([socket bcopy bzero memcpy memset inet_aton inet_pton \
 	       getrlimit setrlimit strerror vfork \
 	       getrusage sysconf profil getenv_r clock_gettime \
           ctime_r asctime_r gmtime_r localtime_r \
-          gethostname getdomainname getuid getpwuid])
+          gethostname getuid getpwuid])
 
 AC_FUNC_STRERROR_R()
 
@@ -1033,6 +1034,29 @@ AC_SEARCH_LIBS([getaddrinfo],[socket],
 AC_SEARCH_LIBS([crypt],[crypt],
 	[AC_DEFINE([HAVE_CRYPT], [1], [crypt])])
 
+# Android's C library declares glob() only from API level 28; Termux
+# provides it in libandroid-glob.
+AC_SEARCH_LIBS([glob],[android-glob],[],
+  [case $host_os in
+     *android*) AC_MSG_ERROR([glob() not found: install libandroid-glob]) ;;
+   esac])
+# Android's headers declare some functions only from a later API level
+# than the one the build targets, while its C library may still export
+# them, so these must be declared by their header as well as link.
+m4_define([UNI_CHECK_DECLARED_FUNC],
+[AC_CACHE_CHECK([for $2 in <$1>], [uni_cv_func_$2],
+   [AC_LINK_IFELSE([AC_LANG_PROGRAM([[#include <$1>]], [[(void) $2;]])],
+      [uni_cv_func_$2=yes], [uni_cv_func_$2=no])])
+ AS_IF([test "x$uni_cv_func_$2" = xyes],
+   [AC_DEFINE(AS_TR_CPP([HAVE_$2]), [1], [Define to 1 if <$1> declares $2.])])
+])
+m4_define([UNI_CHECK_DECLARED_FUNCS],
+  [m4_foreach_w([uni_fn], [$2], [UNI_CHECK_DECLARED_FUNC([$1], uni_fn)])])
+UNI_CHECK_DECLARED_FUNCS([pwd.h], [getpwent setpwent])
+UNI_CHECK_DECLARED_FUNCS([grp.h], [getgrent setgrent])
+UNI_CHECK_DECLARED_FUNCS([netdb.h], [sethostent])
+UNI_CHECK_DECLARED_FUNCS([unistd.h], [getdomainname])
+
 if test "x$multiprograms" = "xno"; then
   AC_DEFINE([NoMultiProgram], [1], [No MultiProgram])
 fi
@@ -1065,8 +1089,8 @@ if test "x$ovld" = "xyes"; then
   AC_DEFINE([OVLD], [1], [Enable Operator Overloading])
 fi
 
-if test "x$stacklessgen" = "xyes"; then
-  AC_DEFINE([StacklessGenerators], [1], [Step to-by and ! inside the interpreter])
+if test "x$inlinegen" = "xyes"; then
+  AC_DEFINE([InlineGenerators], [1], [Step to-by and ! inside the interpreter])
 fi
 #AM_CONDITIONAL([GRAPHICS], [test x$graphics = xyes])
 
@@ -1384,6 +1408,11 @@ fi
 # Co-expression switch: path relative to TOPDIR (see Makedefs.in RSWITCH_SRC).  We do not copy
 # into src/common/rswitch.[csS]; leftover files from older configure runs are removed by
 # distclean/Pure in the top Makefile.
+# Android executables are position-independent, and the 32-bit native
+# switches load absolute addresses.
+case $host_os-$ARCHBITS in
+    *android*-32) native_coswitch=no ;;
+esac
 if test "x$native_coswitch" = "xno"; then
     echo "Native coswitch disabled, build will use pthreadcoswitch.c"
     AC_DEFINE([NoNativeCoswitch], [1], [No Native Coswitch])
@@ -1940,10 +1969,10 @@ else
   echo " ! Overloading" >> unicon-config.log
 fi
 
-if test "x$stacklessgen" = "xyes" ; then
-  echo " + Stackless generators" >> unicon-config.log
+if test "x$inlinegen" = "xyes" ; then
+  echo " + Inline generators" >> unicon-config.log
 else
-  echo " ! Stackless generators" >> unicon-config.log
+  echo " ! Inline generators" >> unicon-config.log
 fi
 
 cat unicon-config.log

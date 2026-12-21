@@ -53,6 +53,7 @@ The language reference in *Programming with Unicon*
 :cite:`Jeffery:PwU` documents ``loadfunc()``, ``array()``,
 ``$C``, ``$include`` and run-time error 220. This report adds the
 rationale, the full semantics and worked examples.
+:ref:`Section 1.1 <sec-summary>` lists the changes to the language.
 :ref:`Section 2.1 <sec-oldnew>` compares the interface with the
 earlier mechanisms and states when a C compiler is required.
 The test suite is in ``tests/ffi`` and the example programs are
@@ -61,6 +62,81 @@ in ``uni/cint``.
 All examples were run on Ubuntu 24.04 (x86_64, gcc 13.3). Their
 output is reproduced verbatim unless the text notes that it is
 abridged.
+
+.. _sec-summary:
+
+1.1 Summary of language changes
+-------------------------------
+
+The interface adds the following to the Unicon language. Each
+entry refers to the section that specifies it.
+
+.. list-table:: New and changed functions
+   :header-rows: 1
+
+   * - Function
+     - Description
+   * - ``loadfunc(lib, name, prototype)``
+     - New optional third argument: the C prototype of function ``name`` in shared library ``lib``. Returns a procedure that calls the function through libffi and converts its arguments and result (:ref:`section 4 <sec-use>`). ``lib`` may be a path or a bare library name such as ``"m"`` or ``"c"`` (:ref:`section 4.6 <sec-libs>`). The two-argument form is unchanged.
+   * - ``array(n, x, ctype)``
+     - New optional third argument: a C numeric type, such as ``"uint8_t"`` or ``"float"``, for every element (:ref:`section 5.2 <sec-typed>`). Every array created by ``array()``, with or without a type, is allocated outside the block region and keeps its address for its whole lifetime (:ref:`section 5.1 <sec-arrays>`).
+
+.. list-table:: New and changed keywords, symbols and features
+   :header-rows: 1
+
+   * - Name
+     - Description
+   * - ``&errno``
+     - Also set after every call through a prototype, to the value of C's ``errno``; a nonzero value also sets ``&errortext`` (:ref:`section 4.8 <sec-errno>`).
+   * - ``&features``
+     - Generates ``"foreign function interface"`` in a build that includes libffi.
+   * - ``_FFI``
+     - Predefined preprocessor symbol in a build that includes libffi (:ref:`section 4.7 <sec-ffibuild>`).
+
+.. list-table:: New and changed syntax
+   :header-rows: 1
+
+   * - Form
+     - Description
+   * - ``$C`` ... ``$Cend``
+     - A block at the level of declarations, accepted by the standard translator for the interpreter and ``iconc`` (:ref:`section 7 <sec-cblocks>`). It may contain the three forms that follow. Each procedure that a block binds is invocable, so ``proc()`` finds it by name (:ref:`section 7.1 <sec-declare>`).
+   * - ``library { prototype, prototype as name }``
+     - Declares functions in a shared library; each becomes a procedure named after the function or after ``as`` (:ref:`section 7.1 <sec-declare>`).
+   * - C function definitions
+     - Compiled by the translator into ``prog-c.so`` and bound through their prototypes, or through the loadfunc convention when written as ``int f(int argc, descriptor argv[])`` (:ref:`sections 7.2 and 7.3 <sec-csource>`).
+   * - ``struct tag (field, ...) as name``
+     - Declares a record for a C struct, with the layout taken from the C headers (:ref:`section 7.5 <sec-structlines>`).
+   * - ``$include "file.c"``, ``$include "file.h"``
+     - Binds the functions of a C file or the prototypes of a header; a header's ``#define`` and ``enum`` constants become ``$define`` symbols (:ref:`section 7.4 <sec-cfiles>`).
+
+.. list-table:: Prototype notation
+   :header-rows: 1
+
+   * - Form
+     - Description
+   * - C parameter and result types
+     - Integers of every width, ``_Bool``, ``float``, ``double``, strings, typed pointers and numeric arrays, each converted and range-checked (:ref:`sections 4.2 to 4.4 <sec-protos>`).
+   * - ``...``
+     - Variable arguments, each typed by its value (:ref:`section 4.10 <sec-varargs>`).
+   * - ``[ctype, value]``
+     - After ``...``, passes ``value`` as the named C type (:ref:`section 4.10 <sec-varargs>`).
+   * - ``struct name`` parameters and results
+     - Passed as records (:ref:`section 4.11 <sec-structs>`).
+   * - pointer-to-function parameters
+     - Accept a Unicon procedure, which C may call during the call (:ref:`section 4.12 <sec-callbacks>`).
+
+.. list-table:: New run-time errors and C macros
+   :header-rows: 1
+
+   * - Name
+     - Description
+   * - error 220
+     - An array in use by a C call, or an array with a C element type, cannot become a list (:ref:`section 5.2 <sec-typed>`).
+   * - error 205
+     - Raised for a prototype that cannot be used, with ``&errortext`` naming the problem (:ref:`section 4.5 <sec-errors>`).
+   * - ``LeaveRuntime()``, ``EnterRuntime()``
+     - Macros in ``icall.h`` with which a loadfunc-convention function lets other threads collect during a long wait (:ref:`section 6 <sec-threads>`).
+
 
 .. _sec-motivation:
 
@@ -464,6 +540,8 @@ The pointed-to memory is managed by C. Unicon does not release it
 when the external value is collected; the program calls the
 library's own release function, as the example does with
 ``fclose()``.
+
+.. _sec-errors:
 
 4.5 Errors
 ----------
@@ -1304,11 +1382,13 @@ following procedure, shown here on several lines:
 
 .. code-block:: unicon
 
+   invocable "dist"
    procedure dist(__a[]); static __f; local __t;
       initial { __t := 1
          __f := loadfunc("m", "hypot", "double hypot(double x, double y)") }
       if /__t then
          /__f := loadfunc("m", "hypot", "double hypot(double x, double y)")
+      if *__a = 1 & __a[1] === dist then return \__f
       return (\__f | fail) ! __a; end
 
 The library is therefore opened at the first call, not at program
@@ -1318,6 +1398,14 @@ at the first call. The ``initial`` clause ensures that threads
 calling the function concurrently for the first time wait for a
 single load. Under error conversion the call fails, and each
 subsequent call retries the load and reports the error again.
+
+The procedure is invocable, so ``proc()`` finds it by name and the
+linker keeps it even when no call in the program names it. Called
+with itself as its only argument, it produces the bound C function
+instead of calling it; the runtime uses this to call C functions
+directly, as for random engines written in C (UTR 32).
+
+.. _sec-csource:
 
 7.2 C functions in the source
 -----------------------------
@@ -1845,9 +1933,10 @@ threads beside the program's.
 8. Worked examples
 ==================
 
-The distribution includes seven example programs in
-``uni/cint``, one for each mode of use and one for the Raspberry
-Pi. ``make`` builds them and ``make run`` runs all but the last.
+The distribution includes nine example programs in
+``uni/cint``: one for each mode of use, one for the Raspberry Pi
+and two random engines. ``make`` builds them and ``make run`` runs
+all but the Raspberry Pi example.
 The excerpts below show the relevant parts of each; some long
 lines are wrapped.
 
@@ -2151,6 +2240,36 @@ The prototypes and enumeration values match ``gpiod.h`` of
 libgpiod 2 (C API 2.2.1). On a system without a GPIO chip the
 program reports the library version and then the failure to open
 the chip, with its ``&errno`` text.
+
+8.8 mtengine and rabbitengine: random engines in C
+--------------------------------------------------
+
+A random engine written in C is a set of functions named after the
+engine. ``open(name, "e?", "provider=custom")`` finds them, and the
+handle it returns serves ``?x``, ``reads()`` and ``&random`` like a
+built-in engine (UTR 32, section 8). ``mtengine`` implements the
+64-bit Mersenne Twister, MT19937-64:
+
+.. code-block:: unicon
+
+   mt := open("mt", "e?", "provider=custom", "seed=5489")
+   &random := mt
+   &random := 2026
+   every 1 to 10 do writes(" ", ?6)
+   ...
+   $C
+   size_t mt_size(void) { return (NN + 1) * sizeof(uint64_t); }
+   void mt_seed(uint64_t *s, uint64_t v) { ... }
+   uint64_t mt_next(uint64_t *s) { ... }
+   $Cend
+
+Its first output for seed 5489 is 14514284786278117030, the
+reference value. ``rabbitengine`` implements the Rabbit stream
+cipher (RFC 4503). A string of 48 hexadecimal digits sets its key
+and IV, 16 digits set a new IV, ``rbt_real`` supplies the reals
+for ``?x``, and ``rbt_bytes`` and ``rbt_skip`` serve ``reads()`` and
+``seek()`` from whole keystream blocks. Its draws match those of the
+rngRbt plugin for the same seed. Both examples need a build with OpenSSL.
 
 .. _sec-impl:
 

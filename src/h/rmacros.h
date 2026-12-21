@@ -30,6 +30,14 @@
 #define RandC         453816694 /* random seed additive constant */
 #define RanScale 4.65661286e-10 /* random scale factor = 1/(2^31-1) */
 
+/*
+ * Results of rng_assign() other than a run-time error number.
+ */
+#define RngAsgnInt   (-1)       /* store y as the built-in generator's state */
+#define RngAsgnDone  (-2)       /* handled: engine installed, removed or seeded */
+#define RngAsgnErr   (-3)       /* error already reported (err_msg) */
+#define RngPeekNot   (-2)       /* rng_peek(): not &random[s] */
+
 #define Pi 3.14159265358979323846264338327950288419716939937511
 
 /*
@@ -93,9 +101,8 @@
    #define Fs_Window3D  04000000        /* reading/writing on a window */
 /*#endif*/                                      /* Graphics3D */
 
-#if HAVE_LIBZ
+/* defined without zlib too: open() reads a "z" mode letter before it fails */
    #define Fs_Compress  010000000       /* reading/writing compressed file */
-#endif                                  /* HAVE_LIBZ */
 
 #ifdef HAVE_VOICE
    #define Fs_Voice     020000000               /* voice/audio connection */
@@ -1177,7 +1184,7 @@
    #define G_Psusp              3
    #define G_Fsusp              4
    #define G_Osusp              5
-#ifdef StacklessGenerators
+#ifdef InlineGenerators
    /*
     * Built-in generators that the interpreter steps itself; see Step_Toby
     *  in interp.r.  Their state is in their arguments on the stack.
@@ -1187,7 +1194,7 @@
    #define G_Istr               9       /* !s, s a value */
    #define G_Isubs              10      /* !s, s a variable */
    #define G_Iarray             11      /* !L, L an array */
-#endif                                  /* StacklessGenerators */
+#endif                                  /* InlineGenerators */
 
    /*
     * Evaluation stack overflow margin
@@ -1456,6 +1463,8 @@
       #define kywd_pos       (curtstate->Kywd_pos)
       #define k_subject      (curtstate->ksub)
       #define kywd_ran       (curtstate->Kywd_ran)
+      #define rng_engine     (curtstate->Rng_engine)
+      #define rng_lcg        (curtstate->Rng_lcg)
       #define value_tmp      (curtstate->Value_tmp)
 
       #define k_current     (curtstate->K_current)
@@ -1553,7 +1562,7 @@
 
 #ifdef Concurrent
 #if !ConcurrentCOMPILER
-      #define ENTERPSTATE(p) if (((p)!=NULL)) { curpstate = (p); }
+      #define ENTERPSTATE(p) if ((p) != NULL && curpstate != (p)) { curpstate = (p); }
 #endif                                  /* ConcurrentCOMPILER */
 #else                                   /* Concurrent */
       #define ENTERPSTATE(p) if (((p)!=NULL)) { curpstate = (p); curtstate=p->tstate;}
@@ -1687,14 +1696,52 @@
 #define FUNC_SEM_INIT           14
 
 #ifdef PthreadCoswitch
+/*
+ * A requested stack smaller than the platform minimum is raised to it.
+ * pthread_attr_setstacksize otherwise fails and the thread keeps the
+ * default (8MB on Linux).  A thousand of those do not fit in a 32-bit
+ * address space, and on aarch64 64KB is below PTHREAD_STACK_MIN (128KB),
+ * so spawn(..., 64K) was silently the 8MB default and pthread_create
+ * returned EAGAIN.  Windows has neither sysconf nor PTHREAD_STACK_MIN.
+ */
+#ifdef PTHREAD_STACK_MIN
+#define THREAD_STACK_MIN ((size_t)PTHREAD_STACK_MIN)
+#else                                   /* PTHREAD_STACK_MIN */
+#define THREAD_STACK_MIN ((size_t)0)
+#endif                                  /* PTHREAD_STACK_MIN */
+#if defined(HAVE_SYSCONF) && defined(_SC_PAGESIZE)
+#define THREAD_PAGE_SIZE() sysconf(_SC_PAGESIZE)
+#else                                   /* HAVE_SYSCONF && _SC_PAGESIZE */
+#define THREAD_PAGE_SIZE() 4096
+#endif                                  /* HAVE_SYSCONF && _SC_PAGESIZE */
+#define THREAD_STACK_SIZE(req, out) do {                                \
+    long _pg = THREAD_PAGE_SIZE();                                      \
+    size_t _min = THREAD_STACK_MIN;                                     \
+    (out) = (size_t)(req);                                              \
+    if (_pg > 0 && (size_t)_pg > _min)                                  \
+       _min = (size_t)_pg;                                              \
+    if ((out) < _min)                                                   \
+       (out) = _min;                                                    \
+    if (_pg > 1)                                                        \
+       (out) = ((out) + (size_t)_pg - 1) & ~((size_t)_pg - 1);          \
+  } while (0)
+
 #define THREAD_CREATE(cp, t_stksize, msg)                               \
   do {                                                                  \
     int retval;                                                         \
     if (t_stksize){                                                     \
       pthread_attr_t attr;                                              \
+      size_t _sz;                                                       \
+      THREAD_STACK_SIZE(t_stksize, _sz);                                \
       pthread_attr_init(&attr);                                         \
-      pthread_attr_setstacksize(&attr, t_stksize);                      \
-      retval = pthread_create(&cp->thread, &attr, nctramp, cp);         \
+      if (pthread_attr_setstacksize(&attr, _sz) != 0) {                 \
+         pthread_attr_destroy(&attr);                                   \
+         retval = pthread_create(&cp->thread, NULL, nctramp, cp);       \
+         }                                                              \
+      else {                                                            \
+         retval = pthread_create(&cp->thread, &attr, nctramp, cp);      \
+         pthread_attr_destroy(&attr);                                   \
+         }                                                              \
     }                                                                   \
     else                                                                \
       retval = pthread_create(&cp->thread, NULL, nctramp, cp);          \
@@ -1787,14 +1834,16 @@
 
    #define MTX_EVENTWIN         41
 
-   #define MTX_OFFHEAP          42
+   #define MTX_RNG_ENGINE       42   /* op=rand engine state */
+
+   #define MTX_OFFHEAP          43
 
    /* This should be the last mutex, becasue it has special initialization*/
-   #define MTX_INITIAL          43
+   #define MTX_INITIAL          44
 
 
    /* total is:  */
-   #define NUM_STATIC_MUTEXES   44
+   #define NUM_STATIC_MUTEXES   45
 
    /* used by wait4GC function*/
 
