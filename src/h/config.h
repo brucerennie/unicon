@@ -427,13 +427,8 @@
 #define HAVE_VOICE
 #endif
 
-#if (defined(HAVE_LIBOPENAL) && defined(HAVE_LIBALUT))
-   #if (defined(HAVE_LIBVORBIS) && defined(HAVE_LIBOGG))
-   #define Audio
-   #endif
-   #if defined(HAVE_LIBSDL) && defined(HAVE_LIBSMPEG)
-   #define Audio
-   #endif
+#if defined(HAVE_LIBOPENAL) && !defined(NoAudio)
+#define Audio
 #endif
 
 #if  (defined(HAVE_LIBOGG) && defined(WIN32))
@@ -448,6 +443,17 @@
  */
 #if defined(HAVE_LIBSDL3) && !defined(NoAudio)
 #define SDLAudio 1
+#endif
+
+/* OpenAL plays the sounds where SDL3 cannot (src/common/uaudio.c). */
+#if defined(Audio) && defined(HAVE_LIBOPENAL)
+#define OpenALAudio 1
+#endif
+#if defined(SDLAudio) || defined(OpenALAudio)
+#define UAudio 1
+#endif
+#if defined(UAudio) && defined(HAVE_LIBOPUS)
+#define OpusAudio 1
 #endif
 
 #if !defined(NoGraphics)
@@ -816,6 +822,12 @@ Deliberate Syntax Error
    #define DescriptorDouble 1
 #endif                                  /* DescriptorDouble */
 
+/*
+ * Opt-in: ./configure --enable-unicode, or -DUniconUnicode. On 64-bit
+ *  words, -DUqLenBits=n (32 to 62, default 32) in configure's CFLAGS
+ *  sets the bits kept for a string's byte length; see cpuconf.h.
+ */
+
 
 #ifndef NoPattern
    #define PatternType 1
@@ -992,17 +1004,8 @@ Deliberate Syntax Error
 #define HAVE_LIBODBC 0
 #endif                                  /* HAVE_LIBODBC */
 
-#ifndef HAVE_FTGL
-#define HAVE_FTGL 0
-#endif                                  /* HAVE_FTGL */
-
 #if HAVE_LIBGL
 #define Graphics3D 1
-#else                                   /* HAVE_LIBGL */
-#if HAVE_FTGL
-#undef HAVE_FTGL
-#define HAVE_FTGL 0
-#endif                                  /* HAVE_FTGL */
 #endif                                  /* HAVE_LIBGL */
 
 #ifndef Arrays
@@ -1013,6 +1016,14 @@ Deliberate Syntax Error
 #ifndef Graphics
 #undef Graphics3D
 #endif                                  /* Graphics */
+
+/*
+ * The OpenGL core profile versions a 3D window's context asks for,
+ * newest first, since some drivers give exactly the version asked for.
+ * 3.3 is the floor: the renderer's shaders are #version 330 core.
+ */
+#define U3D_COREVERSIONS \
+   {4, 6}, {4, 5}, {4, 4}, {4, 3}, {4, 2}, {4, 1}, {4, 0}, {3, 3}
 
 #if HAVE_LIBIODBC || HAVE_LIBODBC
 #define ISQL 1

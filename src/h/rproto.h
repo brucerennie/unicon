@@ -13,6 +13,10 @@ struct astkblk  *alcactiv       (void);
 #ifdef MultiProgram
 struct b_cset   *alccset_0      (void);
 struct b_cset   *alccset_1      (void);
+#ifdef UniconUnicode
+struct b_cset   *alccset_n_0    (word n);
+struct b_cset   *alccset_n_1    (word n);
+#endif                                  /* UniconUnicode */
 #undef alcfile
 struct b_file   *alcfile        (FILE *fd,int status,dptr name);
 #define alcfile (curpstate->Alcfile)
@@ -59,6 +63,9 @@ struct b_pelem  *alcpelem_1     (word, word *);
 #endif                                  /* PatternType */
 #else                                   /* MultiProgram */
 struct b_cset   *alccset        (void);
+#ifdef UniconUnicode
+struct b_cset   *alccset_n      (word n);
+#endif                                  /* UniconUnicode */
 struct b_file   *alcfile        (FILE *fd,int status,dptr name);
 union block     *alchash        (int tcode);
 struct b_slots  *alcsegment     (word nslots);
@@ -91,6 +98,8 @@ void             set_errortext  (int i);
 void             set_syserrortext(int ern);
 #if HAVE_LIBZ
 void             set_gzerrortext(gzFile f);
+void             set_gzeoferrortext(gzFile f, word cutoff);
+int              gz_getline(dptr fdp, dptr d);
 #endif                                  /* HAVE_LIBZ */
 
 struct b_cons   *alccons        (union block *);
@@ -219,6 +228,20 @@ struct descrip listtoarray(dptr l);
 void            cpslots         (dptr dp1,dptr slotptr,word i, word j);
 int             csetcmp         (unsigned int *cs1,unsigned int *cs2);
 int             cssize          (dptr dp);
+#ifdef UniconUnicode
+int             cs_cmp          (struct b_cset *b1, struct b_cset *b2);
+int             cs_compl        (dptr x, dptr d);
+int             cs_equal        (struct b_cset *b1, struct b_cset *b2);
+int             cs_from_str     (dptr s, struct b_cset *cbuf, dptr d);
+int             cs_hi_member    (struct b_cset *b, unsigned int cp);
+int             cs_nth          (struct b_cset *b, word k, unsigned int *cp);
+int             cs_setop        (dptr x, dptr y, int op, dptr d);
+int             cs_test_wide    (const unsigned char *p, int w,
+                                 struct b_cset *b);
+int             cs_tostr        (dptr c, char *sbuf, dptr d);
+int             cs_bytes        (dptr c, dptr d);
+int             cs_unicode      (dptr c, dptr d);
+#endif                                  /* UniconUnicode */
 word            cvpos           (word pos, word len);
 void            datainit        (void);
 #ifdef MultiProgram
@@ -380,7 +403,7 @@ int ptgetstr(char *buffer, const int bufsiz, struct ptstruct *ptStruct,
              struct timeval *timeout);
 int ptlongread(char *buffer, const int nelem, struct ptstruct *ptStruct);
 int ptputstr(struct ptstruct *ptStruct, char *buffer, int bufsize);
-int ptputc(char c, struct ptstruct *ptStruct);
+int pt_write(struct ptstruct *ptStruct, char *buffer, word n);
 int ptflush(struct ptstruct *ptStruct);
 #ifdef MSWindows
 struct b_list *findactivepty(struct b_list *lps);
@@ -450,6 +473,33 @@ void            syserr          (char *s);
 #endif /* __clang__ || __GNUC__ */
 struct b_coexpr *topact         (struct b_coexpr *ce);
 void            xmfree          (void);
+void            init_main_frame (void);
+#ifdef UniconLibrary
+/*
+ * The run-time system built as libunicon, called by a host program
+ *  (src/libunicon).
+ */
+extern int      embed_signals;
+extern int      embed_fatal;
+extern int      embed_past_header;
+int             embed_error     (FILE *log, int stopped);
+int             embed_in_call   (void);
+int             embed_fatalerr  (void);
+int             embed_noconv    (void);
+void            embed_trap      (int sig, int on);
+void            *embed_callmem  (size_t n);
+void            embed_callfree  (void *p);
+int             init_mark       (void);
+void            init_abandon    (struct threadstate *owner, int mark);
+void            trap_abandon    (int sig);
+int             embed_quiet     (void);
+int             embed_startup_error(char *s1, char *s2);
+void            embed_exit      (int status);
+void            embed_each_value(void (*f)(dptr));
+#endif                                  /* UniconLibrary */
+#ifdef NativeObjects
+void            init_class_methods(void);
+#endif                                  /* NativeObjects */
 #ifdef MultiProgram
    void resolve                 (struct progstate *pstate);
    struct progstate *findicode  (word *opnd);
@@ -691,6 +741,7 @@ int checkOpenConsole( FILE *w, char *s );
    void wflush          (wbp w);
 #endif
    int  wgetq           (wbp w, dptr res, int t);
+   void charkey         (int c, dptr d);
    FILE *wopen          (char *nm, struct b_list *hp, dptr attr, int n, int *e, int is_3d);
 #ifdef Graphics3D
    FILE *wopengl        (char *nm, struct b_list *hp, dptr attr, int n,int *e);
@@ -732,6 +783,7 @@ int checkOpenConsole( FILE *w, char *s );
       int       seticonimage            (wbp w, dptr dp);
       void      makeIcon                (wbp w, int x, int y);
       int       translate_key_event     (XKeyEvent *k1, char *s, KeySym *k2);
+      int       keysym_char     (KeySym k);
       int       handle_misc             (wdp display, wbp w);
       int       wait_destroyed          (wsp ws);
       wdp       alc_display             (char *s);
@@ -811,45 +863,62 @@ int checkOpenConsole( FILE *w, char *s );
    #endif                               /* SDLGraphics */
 
    int setglXVisual(wdp wd);
+   char *displayattr(dptr attr, int n, char *buf, size_t size);
+   #if defined(Graphics3D) && HAVE_LIBGL && defined(XWindows)
+      GLXContext newglxcontext(wdp wd);
+      void freepbuffer(wsp ws);
+   #endif                               /* Graphics3D && HAVE_LIBGL */
 
    #ifdef Graphics3D
       int init_3dcanvas(wbp  w);
-      void apply_texmodechange(wbp w);
+      int setlook(wbp w, struct b_record *rp);
+      int setfog(wbp w, struct b_record *rp);
+      int fillsettings(struct b_record *rp, int effect);
+      void resetlooks(wbp w);
+      int drawparticles(wbp w, struct b_record *rp);
+      int drawmodel(wbp w, struct b_record *rp);
+      int modelanimation(char *file, int i, char **name, double *length);
+      int bonepoint(dptr model, dptr name, double *p);
+      int modelbone(char *file, int i, char **name);
+      int modelbounds(char *file, double *b);
+      int modelmat(char *file, int i, char **name);
+      int modelplace(dptr model, dptr name, double *place);
+      int modelrate(char *file, double *rate);
+      int applyeffect(wbp w, struct b_record *rp);
+      int drawskybox(wbp w, struct b_record *rp);
+      int setskybox(wbp w, struct b_record *rp);
+      int applyshadows(wbp w, struct b_record *rp);
       int add_3dfont(char *fname, int fsize, char ftype);
       int c_traverse(struct b_list *hp, struct descrip * res, int position);
-      int cpp_drawstring3d(double x, double y, double z, char *s, char *f,
-                           int t, int size, void *tfont);
-      void cube(double length, double x, double y, double z, int gen);
-      void cylinder(double radius1, double radius2, double height,
-                double x,  double y, double z, int slices, int rings, int gen);
-      void disk(double radius1, double radius2, double angle1, double angle2,
-                double x, double y, double z, int slices, int rings, int gen);
       int drawpoly(wbp w, double* v, int num, int type, int dim);
       int drawstrng3d(wbp w, double x, double y, double z, char *s);
       int fileimage(wbp w, char* filename);
-      int getlight(wbp w, int light, char* buf);
+      int getlight(wbp w, int light, char* buf, int size);
       int getmaterials(wbp w, char* buf);
       void gldisplaypal(wbp w, struct palentry *e);
       void getmeshmode(wbp w, char *answer);
-      int gettexcoords(wbp w, char *buf);
+      char *gettexcoords(wbp w);
       void gettexmode(wbp w, char *abuf, dptr answer);
       int gettexture(wbp w, dptr dp);
       int imagestr(wbp w, char* str);
-      int init_3dcontext(wcp wc);
+      int init_3dcontext(wbp w);
+      void dlist_put(wbp w, dptr f);
+      void dlist_section(wbp w, word n);
+      void reset_3dattrs(wbp w);
 #ifdef HAVE_LIBGL
       int init_texnames(wcp wc);
 #endif
-      int copy_3dcontext(wcp wc, wcp rv);
       void makecurrent(wbp w);
+      void u3d_handoff(void **baton);
+      void u3d_takeover(void **baton);
       int make_enough_texture_space(wdp wc);
-      void normals_follow_matrix(void);
-      int popmatrix();
-      int pushmatrix();
       int pushmatrix_rd(wbp w, dptr f);
       int redraw3D(wbp w);
       void gl_view_extent(wbp w, int width, int height, double *r, double *t);
-      void gl_view_frustum(wbp w, int width, int height);
       int release_3d_resources(wbp w);
+#if (defined(XWindows) || defined(MSWindows)) && HAVE_LIBGL
+      void free_3d_context(wsp ws);
+#endif
       int rotate(wbp w, dptr argv, int i, dptr f);
       int scale(wbp w, dptr argv, int i, dptr f);
       int section_length(wbp w);
@@ -859,7 +928,9 @@ int checkOpenConsole( FILE *w, char *s );
       int seteyepos(wbp w, char *s);
       int seteyeup(wbp w, char *s);
       int setfov(wbp w, char* s);
+      int setresolution(wbp w, char* s);
       int setlight(wbp w, char* s, int light);
+      int setcolors(wbp w, dptr args, int nargs, dptr f);
       int setlinewidth3D(wbp w, LONG linewid);
       int setmaterials(wbp w, char* s);
       int setmatrixmode(char *s);
@@ -867,15 +938,36 @@ int checkOpenConsole( FILE *w, char *s );
       int setnormode(wbp w, char* s);
       int setrings(wbp w, char *s);
       int setselectionmode(wbp w, char* s);
+      int setlayer(wbp w, C_integer n);
+      int setoverlay(wbp w, char *s);
+      int istexture(dptr d);
+      int texbinding(dptr d, wbp *wp, int *hp);
+      int checksection(wbp w, dptr sec);
+      long u3d_findsection(wbp w, struct b_record *mark);
+      int u3d_begincopy(struct u3d_copy *save, double x, double y, double z,
+                        word id);
+      void u3d_endcopy(struct u3d_copy *save);
+      int u3d_incopy(void);
+      int overshape(wbp w, dptr argv, int argc, char *name, dptr f);
+      int drawovershape(wbp w, int shape, double *v);
+      int drawovercurve(wbp w, struct b_list *hp);
+      int overcurve(wbp w, dptr argv, int argc, dptr f);
+      int overtext(wbp w, char *s, double *width, double *ascent,
+                   double *descent);
+      int u3d_overpoly(wbp w, double *a, int n, int type, int box);
+      double u3d_overscale(void);
+      int u3d_textextent(char *s, char *fontfile, int index, int size,
+                         int style,
+                         double *width, double *ascent, double *descent);
+      void showdraw3d(wbp w);
       int setslices(wbp w, char *s);
       int settexcoords(wbp w, char* s);
       int settexmode(wbp w, char* s);
+      int settexfilter(wbp w, char* s);
       int settexture(wbp w, char* str, int len, struct descrip *f, int curtex,
                      int is_init);
-      void sphere(double radius, double x, double y, double z,
-                  int slices, int rings, int gen);
       wfp srch_3dfont(char *fname, int fsize, char ftype);
-      void mkfont3d(char *s);
+      int mkfont3d(wbp w, char *s);
       int TexDrawLine(wbp w, int texhandle, int x1, int y1, int x2, int y2);
       int TexDrawRect(wbp w, int texhandle, int x, int y, int width, int height);
       int TexFillRect(wbp w, int texhandle, int x, int y, int width, int height,
@@ -888,8 +980,6 @@ int checkOpenConsole( FILE *w, char *s );
                      int x, int y, int width, int height, int xt, int yt);
       int texwindow2D(wbp w, wbp w2d);
       int texwindow3D(wbp w1, wbp w2);
-      void torus(double radius1, double radius2, double x,double y, double z,
-                 int slices, int rings, int gen);
       int translate(wbp w, dptr argv, int i, dptr f);
       int traversefunctionlist(wbp w);
       int create3Dlisthdr(dptr dp, char *strname, word size);
@@ -903,9 +993,59 @@ int checkOpenConsole( FILE *w, char *s );
       void swapbuffers(wbp w, int flush);
       void erasetocolor(int r,int g,int b);
       void bindtexture(wbp w, int texturehandle);
-      void applyAutomaticTextureCoords(int enable);
       void applymatrix(wbp w, double a[]);
       int create_display_list(wbp w, int size);
+      /* the shader-based renderer, r3dfront.ri */
+      int u3d_init(void);
+      void u3d_makecurrent(wbp w);
+      int u3d_drawing(wbp w);
+      void u3d_nocurrent(void);
+      void *u3d_current(void);
+      void u3d_resume(void *st);
+      void u3d_ensure(wbp w);
+      void u3d_free(wbp w);
+      void u3d_unbind(wbp w);
+      void u3d_drop(struct u3d_state **slot);
+      int u3d_initcanvas(wbp w);
+      void u3d_resize(wbp w, int width, int height);
+      int u3d_redraw(wbp w);
+      int u3d_pick(wbp w, unsigned int *buf, int size);
+      void u3d_pushname(unsigned int name);
+      void u3d_popname(void);
+      void u3d_matrixmode(int projection);
+      void u3d_loadidentity(void);
+      void u3d_translate(double x, double y, double z);
+      void u3d_rotate(double angle, double x, double y, double z);
+      void u3d_scale(double x, double y, double z);
+      void u3d_multmatrix(double *a);
+      int u3d_pushmatrix(void);
+      int u3d_popmatrix(void);
+      void u3d_defaultmaterial(struct u3d_material *m);
+      void u3d_material(wbp w, int what, float *color);
+      void u3d_shininess(wbp w, double shine);
+      void u3d_getmaterial(wbp w, float *amb, float *diff, float *spec,
+                           float *emis, float *shine);
+      void u3d_lighton(int n, int on);
+      void u3d_light(int n, int what, float *v);
+      void u3d_getlight(int n, float *pos, float *amb, float *diff,
+                        float *spec, float *shape);
+      void u3d_bindtexture(unsigned int name);
+      int u3d_picking(void);
+      void u3d_sphere(double radius, double x, double y, double z,
+                      int slices, int rings, int gen);
+      void u3d_cube(double length, double x, double y, double z, int gen);
+      void u3d_cylinder(double radius1, double radius2, double height,
+                        double x, double y, double z,
+                        int slices, int rings, int gen);
+      void u3d_disk(double radius1, double radius2, double angle1,
+                    double angle2, double x, double y, double z,
+                    int slices, int rings, int gen);
+      void u3d_torus(double radius1, double radius2,
+                     double x, double y, double z,
+                     int slices, int rings, int gen);
+      int u3d_drawpoly(wbp w, double *v, int num, int type, int dim);
+      int u3d_drawstring(double x, double y, double z, char *s,
+                         char *fontfile, int index, int size, int style);
    #endif                                  /* Graphics3D */
 
    #ifdef MSWindows
@@ -919,13 +1059,17 @@ int checkOpenConsole( FILE *w, char *s );
       char *nativeselectdialog  (wbp w,struct b_list *,char *s);
       char *nativefiledialog    (wbp w, char *s1, char *s2, char *s3,
                                  char *s4, int i, int j, int k);
-      HFONT mkfont              (char *s, char is_3D);
+      HFONT mkfont              (char *s);
       int sysTextWidth          (wbp w, char *s, int n);
       int sysFontHeight         (wbp w);
       void UpdateCursorPos      (wsp ws, wcp wc);
       LRESULT_CALLBACK WndProc  (HWND, UINT, WPARAM, LPARAM);
       HDC CreateWinDC           (wbp);
       HDC CreatePixDC           (wbp, HDC);
+      #if defined(Graphics3D) && HAVE_LIBGL
+      HGLRC newwglcontext       (HDC hdc);
+      void wglcoreinit          (void);
+      #endif                    /* Graphics3D && HAVE_LIBGL */
       HBITMAP loadimage (wbp wb, char *filename, unsigned int *width,
                         unsigned int *height, int atorigin, int *status);
       void wfreersc();
@@ -987,14 +1131,17 @@ int mswinsystem(char *s);
 #endif                                  /* MSWindows || SDLWindows */
 
 #ifdef Audio
-int StartAudioThread(char filename[]);
-void StopAudioThread(int index);
 int AudioMixer(char * cmd);
-void audio_exit();
-struct AudioFile * StartMP3Thread(char filename[]);
-struct AudioFile * StartWAVThread(char filename[]);
-struct AudioFile * StartOggVorbisThread(char filename[]);
 #endif                                  /* Audio */
+#ifdef UAudio
+struct uaudio_sound;
+int audioattr(dptr d, struct uaudio_sound *a, int *which);
+int audiosamples(dptr dp, float **pcm, word *n);
+int soundattrib(C_integer n, int argc, dptr argv, dptr result);
+#ifdef Graphics3D
+void audioeye(wbp w);
+#endif                                  /* Graphics3D */
+#endif                                  /* UAudio */
 
 /*
  * Prototypes for the run-time system.
@@ -1051,7 +1198,7 @@ int     rng_assign      (struct descrip y);
 int     rng_kywd_asgn   (dptr x, struct descrip y);
 int     rng_save        (dptr x, dptr eng, word *lcg, word *kr);
 void    rng_undo        (dptr eng, word lcg, word kr);
-int     rng_swap_kywd   (dptr y, dptr dx);
+int     rng_swap_kywd   (dptr x, struct descrip dy, dptr y, dptr dx);
 int     rng_peek        (dptr x, dptr y, dptr rv);
 #ifdef Concurrent
 void    rng_handoff     (struct b_coexpr *cp);
@@ -1063,6 +1210,18 @@ int     kbhit           (void);
 int     nthcmp          (dptr d1,dptr d2);
 void    nxttab          (C_integer *col, dptr *tablst, dptr endlst,
                            C_integer *last, C_integer *interval);
+#ifdef UniconUnicode
+int     uq_has_high     (dptr s);
+int     uq_map          (dptr s1, dptr s2, dptr s3, dptr result);
+int     uq_map_tagged   (dptr s1, dptr s2, dptr s3, dptr result);
+int     uq_pad          (dptr s1, dptr s2, word a, word b, word n,
+                           dptr result);
+void    uq_substr       (dptr s, word from, word cnt, dptr result);
+word    uq_count        (dptr s);
+word    uq_seek_pos     (dptr s, word cp);
+void    uq_seek_note    (dptr s, word cp, word b);
+void    uq_tvlen        (dptr tv, word n);
+#endif                                  /* UniconUnicode */
 int     order           (dptr dp, int sortType);
 int     pathFind        (char target[], char buf[], int n);
 int     printable       (int c);
@@ -1122,6 +1281,10 @@ int sattrib                     (int s, char *str, long len, dptr answer,
                                  char *abuf);
 int sock_peek                   (int fd, char *name, dptr rv);
 int attrib_sock_fd              (dptr f, int *status);
+#ifdef UniconUnicode
+int attrib_yesno                (char *v, word vlen);
+int attrib_unicode              (dptr f, int on);
+#endif                                  /* UniconUnicode */
 char *sock_peek_field           (int fd, int i);
 int sock_peek_key_nth           (int fd, int i, dptr key);
 
@@ -1213,12 +1376,16 @@ void post_if_ready              (dptr ldp, dptr f, fd_set *fdsp);
 #if NT
 int win_crt_selectable          (unsigned int status);
 int win_crt_pending             (struct b_file *fp);
+word win_std_handle             (dptr d);
 struct b_list *findactivecrt    (struct b_list *lcs);
 int win_console_set_raw         (int fd, int raw);
 #endif                                  /* NT */
 #if UNIX
 int unix_tty_set_raw            (int fd, int raw);
 #endif                                  /* UNIX */
+#if NT || UNIX
+void tty_restore                (void);
+#endif                                  /* NT || UNIX */
 #endif                                  /* PosixFns */
 
 #if COMPILER
@@ -1502,6 +1669,8 @@ int ssh_getstrg(char *buf, int maxi, struct SSHfile *sshf);
 int ssh_pump(struct SSHfile *sshf, int block, int want);
 int ssh_pump_timed(struct SSHfile *sshf, int timeout, int want);
 int ssh_chan_read(struct SSHfile *sshf, char *buf, int n, int block);
+uword ssh_sftp_tell(struct SSHfile *sshf);
+int ssh_sftp_seek(struct SSHfile *sshf, uword pos);
 int ssh_file_pending(struct b_file *fp);
 void ssh_drain_stderr(struct SSHfile *sshf, dptr d);
 int  ssh_peek(struct SSHfile *sshf, char *name, dptr rv);

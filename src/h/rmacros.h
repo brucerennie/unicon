@@ -37,6 +37,7 @@
 #define RngAsgnDone  (-2)       /* handled: engine installed, removed or seeded */
 #define RngAsgnErr   (-3)       /* error already reported (err_msg) */
 #define RngPeekNot   (-2)       /* rng_peek(): not &random[s] */
+#define RngSwapFail  (-2)       /* rng_swap_kywd(): x := y would fail */
 
 #define Pi 3.14159265358979323846264338327950288419716939937511
 
@@ -67,6 +68,10 @@
 #ifdef Dbm
    #define Fs_Dbm       04000           /* a dbm file */
 #endif                                  /* Dbm */
+
+#ifdef UniconUnicode
+   #define Fs_Unicode  02000000000      /* tagged UTF-8 reads via open() "i" mode */
+#endif                                  /* UniconUnicode */
 
 #ifdef PosixFns
    #define Fs_Socket    010000
@@ -103,6 +108,7 @@
 
 /* defined without zlib too: open() reads a "z" mode letter before it fails */
    #define Fs_Compress  010000000       /* reading/writing compressed file */
+   #define Fs_CutOff    04000000000     /* its data ends too soon */
 
 #ifdef HAVE_VOICE
    #define Fs_Voice     020000000               /* voice/audio connection */
@@ -144,6 +150,23 @@
 #define UNSET_FLAG(X,F)      (X) &= ~(F)
 #define CHECK_FLAG(X,F)      ((X) & (F))
 #define NOT_CHECK_FLAG(X,F)  (!CHECK_FLAG(X,F))
+
+/*
+ * A thread turns Ts_Async and Ts_Attached on and off in its own
+ * co-expression's status each time it switches co-expressions, while
+ * other threads test the Ts_Thread bit of that same word, as wait()
+ * does.  Change and read the word atomically where the compiler has the
+ * builtins.
+ */
+#if defined(Concurrent) && defined(HAVE_ATOMIC_BUILTINS)
+#define SET_FLAG_ATOMIC(X,F)   ((void)__atomic_fetch_or(&(X), (F), __ATOMIC_RELAXED))
+#define UNSET_FLAG_ATOMIC(X,F) ((void)__atomic_fetch_and(&(X), ~(word)(F), __ATOMIC_RELAXED))
+#define LOAD_FLAGS(X)          __atomic_load_n(&(X), __ATOMIC_RELAXED)
+#else                                   /* Concurrent && HAVE_ATOMIC_BUILTINS */
+#define SET_FLAG_ATOMIC(X,F)   SET_FLAG(X,F)
+#define UNSET_FLAG_ATOMIC(X,F) UNSET_FLAG(X,F)
+#define LOAD_FLAGS(X)          (X)
+#endif                                  /* Concurrent && HAVE_ATOMIC_BUILTINS */
 
 #define IS_TS_MAIN(X)     CHECK_FLAG(X, Ts_Main)
 #define IS_TS_THREAD(X)   CHECK_FLAG(X, Ts_Thread)
@@ -302,9 +325,263 @@
 #define Qual(d)         (!((d).dword & F_Nqual))
 
 /*
- * Length of string.
+ * Length of string. With UniconUnicode, the qualifier dword also holds
+ * F_UniQual and a cached codepoint count, so StrLen masks to the length
+ * bits (ByteLenMask, cpuconf.h) and is not an lvalue -- use SetStrLen.
+ * SetStrLen overwrites dword (does not preserve tag / cp_count). To
+ * retag: SetStrLen, then SetUniQual, then SetCpCount if needed.
+ *
+ * Without UniconUnicode, StrLen is the historic dword lvalue and
+ * SetStrLen is a plain store -- no mask.
  */
+#ifdef UniconUnicode
+#define StrLen(q)       ((q).dword & ByteLenMask)
+/*
+ * A length that does not fit the byte length bits stops the program
+ *  with error 306 (uq_toolong) rather than lose its high bits.
+ */
+uword uq_toolong(uword n);
+static inline uword uq_lenbits(uword n)
+   {
+   return n <= (uword)ByteLenMask ? n : uq_toolong(n);
+   }
+#define SetStrLen(q,n)  ((q).dword = uq_lenbits((uword)(n)))
+
+/* UTF-8-tagged qualifier; no-ops when F_UniQual is 0. */
+#define IsUniQual(d)    ((d).dword & F_UniQual)
+#define SetUniQual(d)   ((d).dword |= F_UniQual)
+
+/*
+ * Cached codepoint count on a tagged qualifier. CpCountSentinel means
+ * uncached -- walk and count. Call after SetStrLen/SetUniQual.
+ */
+#define CpCount(q)      (((q).dword & CpCountMask) >> CpCountShift)
+/* A count too big for the field is not stored: the string stays uncounted. */
+#define SetCpCount(q,n) \
+   ((q).dword = ((q).dword & ~CpCountMask) | \
+                ((uword)(n) <= CpCountMax ? \
+                 (((uword)(n) << CpCountShift) & CpCountMask) : 0))
+
+/* Width of the UTF-8 character starting at this lead byte. */
+static inline int uq_lead_width(unsigned char b)
+   {
+   if ((b & 0x80) == 0) return 1;
+   if ((b & 0xE0) == 0xC0) return 2;
+   if ((b & 0xF0) == 0xE0) return 3;
+   if ((b & 0xF8) == 0xF0) return 4;
+   return 1;  /* malformed: lenient 1-byte fallback */
+   }
+
+/*
+ * Width of the character at p, with avail bytes left in the string.
+ * A sequence cut short by the end of the string, or whose continuation
+ * bytes are not 10xxxxxx, counts as one byte, the same as a malformed
+ * lead byte, so no walk reads past the end of the string.
+ */
+static inline int uq_char_width(const unsigned char *p, word avail)
+   {
+   int w, k;
+   if (avail <= 0)
+      return 1;
+   w = uq_lead_width(p[0]);
+   if (w == 1)
+      return 1;
+   if (w > avail)
+      return 1;
+   for (k = 1; k < w; k++)
+      if ((p[k] & 0xC0) != 0x80)
+         return 1;
+   return w;
+   }
+
+/*
+ * Walk the buffer. Returns 1 if any multi-byte character was found.
+ * If out_ncps is non-NULL, *out_ncps gets the codepoint count.
+ */
+static inline int uq_scan(const unsigned char *bytes, word blen, word *out_ncps)
+   {
+   word bpos = 0, ncps = 0;
+   int tagged = 0;
+   while (bpos < blen) {
+      int w = uq_char_width(bytes + bpos, blen - bpos);
+      if (w > 1) tagged = 1;
+      bpos += w;
+      ncps++;
+      }
+   if (out_ncps) *out_ncps = ncps;
+   return tagged;
+   }
+
+/*
+ * Byte offset where 0-based codepoint index target_cp begins, in a
+ * string of blen bytes. Stops at blen.
+ */
+static inline word uq_seek_cp(const unsigned char *bytes, word blen,
+                              word target_cp)
+   {
+   word bpos = 0, cp = 0;
+   while (cp < target_cp && bpos < blen) {
+      bpos += uq_char_width(bytes + bpos, blen - bpos);
+      cp++;
+      }
+   return bpos;
+   }
+
+/* If the unknown side of a concat is this short, walk it rather than drop the known count. */
+#define UqConcatScanMax 4096
+
+/*
+ * Codepoint of a w-byte sequence (w from uq_char_width, 2-4), without
+ * validation: an overlong or surrogate encoding gives its value.
+ */
+static inline unsigned int uq_decode(const unsigned char *p, int w)
+   {
+   unsigned int cp = p[0] & (0x7F >> w);
+   int k;
+   for (k = 1; k < w; k++)
+      cp = (cp << 6) | (p[k] & 0x3F);
+   return cp;
+   }
+
+/* UTF-8 length of codepoint cp. */
+#define UqEncLen(cp) \
+   ((cp) < 0x80 ? 1 : (cp) < 0x800 ? 2 : (cp) < 0x10000 ? 3 : 4)
+
+/*
+ * Is cp, decoded from w bytes, a well-formed UTF-8 character: not
+ * overlong, not a surrogate, not above U+10FFFF? The same rule as
+ * icont's for cset literals.
+ */
+#define UqWellFormed(cp, w) \
+   (UqEncLen(cp) == (w) && ((cp) < 0xD800 || (cp) > 0xDFFF) && \
+    (cp) <= 0x10FFFF)
+
+/* Write cp as UTF-8 at q; return the number of bytes written. */
+static inline int uq_encode(unsigned int cp, char *q)
+   {
+   unsigned char *u = (unsigned char *)q;
+   if (cp < 0x80) { u[0] = cp; return 1; }
+   if (cp < 0x800) {
+      u[0] = 0xC0 | (cp >> 6); u[1] = 0x80 | (cp & 0x3F);
+      return 2;
+      }
+   if (cp < 0x10000) {
+      u[0] = 0xE0 | (cp >> 12); u[1] = 0x80 | ((cp >> 6) & 0x3F);
+      u[2] = 0x80 | (cp & 0x3F);
+      return 3;
+      }
+   u[0] = 0xF0 | (cp >> 18); u[1] = 0x80 | ((cp >> 12) & 0x3F);
+   u[2] = 0x80 | ((cp >> 6) & 0x3F); u[3] = 0x80 | (cp & 0x3F);
+   return 4;
+   }
+
+/* Codepoint count of a buffer, walked. */
+static inline word uq_walk_count(const unsigned char *bytes, word blen)
+   {
+   word ncps;
+   uq_scan(bytes, blen, &ncps);
+   return ncps;
+   }
+
+/*
+ * Number of codepoints from byte offset from to byte offset to, or -1
+ * if to is not a character boundary (the match ends inside a
+ * multi-byte character).
+ */
+static inline word uq_span(const unsigned char *bytes, word blen,
+                           word from, word to)
+   {
+   word n = 0;
+   while (from < to) {
+      from += uq_char_width(bytes + from, blen - from);
+      n++;
+      }
+   return from == to ? n : -1;
+   }
+
+/*
+ * Length in position units: codepoints for a tagged string, bytes
+ * otherwise. Uses the cached count when there is one.
+ */
+#define UqPosLen(d) \
+   (!IsUniQual(d) ? (word)StrLen(d) : \
+    CpCount(d) != CpCountSentinel ? (word)CpCount(d) : \
+    uq_walk_count((unsigned char *)StrLoc(d), StrLen(d)))
+
+/*
+ * Membership of the character at p (w bytes wide, from uq_char_width)
+ * in the cset descriptor c. A one-byte character, a stray byte
+ * included, tests its byte value in the bitmap; a multi-byte one
+ * tests its codepoint (cs_test_wide).
+ */
+#define UqInCset(p, w, c) \
+   ((w) == 1 ? Testb(ToAscii(*(p)), (c)) : \
+    cs_test_wide((const unsigned char *)(p), (w), BlkD(c,Cset)))
+
+/*
+ * A key identifying the character at p (w bytes, from uq_char_width):
+ * its codepoint when well formed, otherwise a value above the
+ * codepoint range made from its bytes, so a malformed byte or an
+ * overlong sequence never equals a real codepoint.
+ * The bytes are at least 0x80, so adding 0x110000 puts them past the
+ * last codepoint; the sum fits a 32-bit word and is distinct per
+ * byte sequence.
+ */
+#define UqRawKey(raw)   ((word)((uword)(raw) + 0x110000))
+static inline word uq_char_key(const unsigned char *p, int w)
+   {
+   word cp;
+   uword raw = 0;
+   int k;
+   for (k = 0; k < w; k++)
+      raw = (raw << 8) | p[k];
+   if (w == 1)
+      return p[0] < 0x80 ? (word)p[0] : UqRawKey(raw);
+   cp = p[0] & (0x7F >> w);
+   for (k = 1; k < w; k++)
+      cp = (cp << 6) | (p[k] & 0x3F);
+   if ((w == 2 && cp < 0x80) || (w == 3 && cp < 0x800) ||
+       (w == 4 && cp < 0x10000) || (cp >= 0xD800 && cp <= 0xDFFF) ||
+       cp > 0x10FFFF)
+      return UqRawKey(raw);
+   return cp;
+   }
+
+/* Tag s, with its count, if it holds a multi-byte character. */
+#define UqTagIfMulti(s) \
+   do { \
+      word uq_ncps; \
+      if (uq_scan((unsigned char *)StrLoc(s), StrLen(s), &uq_ncps)) { \
+         SetUniQual(s); \
+         if ((uword)uq_ncps <= CpCountMax) SetCpCount(s, uq_ncps); \
+         } \
+      } while (0)
+
+/*
+ * Opt-in tagging for a just-read string, gated on Fs_Unicode (open "i").
+ * s is a struct descrip; status is the file status word.
+ */
+#define UqMaybeTagRead(s, status) \
+   do { \
+      if ((status) & Fs_Unicode) \
+         UqTagIfMulti(s); \
+      } while (0)
+
+/*
+ * A file status word without, and only, its "i" mode bit.
+ */
+#define FsNoUni(status)  ((status) & ~Fs_Unicode)
+#define FsUniOf(status)  ((status) & Fs_Unicode)
+
+#else                                   /* UniconUnicode */
 #define StrLen(q)       ((q).dword)
+#define SetStrLen(q,n)  ((q).dword = (uword)(n))
+#define IsUniQual(d)    0
+#define UqMaybeTagRead(s, status) do { } while (0)
+#define FsNoUni(status)  (status)
+#define FsUniOf(status)  0
+#define UqPosLen(d)     ((word)StrLen(d))
+#endif                                  /* UniconUnicode */
 
 /*
  * Location of first character of string.
@@ -315,7 +592,7 @@
  * Assign a C string to a descriptor. Assume it is reasonable to use the
  *   descriptor expression more than once, but not the string expression.
  */
-#define AsgnCStr(d,s) (StrLoc(d) = (s), StrLen(d) = strlen(StrLoc(d)))
+#define AsgnCStr(d,s) (StrLoc(d) = (s), SetStrLen(d, strlen(StrLoc(d))))
 
 /*
  * Type of descriptor.
@@ -329,7 +606,16 @@
 /*
  * Check for variable.
  */
+#ifdef UniconUnicode
+/*
+ * F_UniQual shares its bit with F_Var, so a tagged qualifier also needs
+ * F_Nqual clear to rule it out. An empty tagged string has a dword of
+ * F_UniQual alone and would otherwise pass as a variable at offset 0.
+ */
+#define Var(d)          (((d).dword & (F_Nqual | F_Var)) == (F_Nqual | F_Var))
+#else                                   /* UniconUnicode */
 #define Var(d)          ((d).dword & F_Var)
+#endif                                  /* UniconUnicode */
 
 /*
  * Location of the value of a variable.
@@ -469,7 +755,7 @@
  */
 #define MakeStr(s,len,dp)      do { \
                          StrLoc(*dp) = (s); \
-                         StrLen(*dp) = (len); \
+                         SetStrLen(*dp, (len)); \
                          } while (0)
 
 /*
@@ -486,6 +772,21 @@
  * Test bit b in cset c.
  */
 #define Testb(b,c)      ((*CsetPtr(b,c) >> CsetOff(b)) & 1u)
+
+#ifdef UniconUnicode
+/*
+ * A cset block is variable size with UniconUnicode: after the bitmap
+ * for 0-255 it holds a sorted list of codepoint ranges above 255.
+ * CsetBlkSize(n) is the size of a block with room for n ranges; one
+ * slot is always there, so a plain struct b_cset holds up to one.
+ * Cs_Uni in tag means the members are codepoints, not bytes.
+ */
+#define CsetBlkSize(n) \
+   (sizeof(struct b_cset) + \
+    ((n) > 1 ? (n) - 1 : 0) * sizeof(struct b_csrange))
+#define Cs_Uni          1
+#define CsMaxCp         0x10FFFF        /* largest codepoint */
+#endif                                  /* UniconUnicode */
 
 /*
  * Check whether a set or table needs resizing.
@@ -539,7 +840,9 @@
 #define MOUSEMOVED      (-12)
 #define SCROLLUP        (-13)
 #define SCROLLDOWN      (-14)
-#define LASTEVENTCODE   SCROLLDOWN
+#define FOCUSLOST       (-15)
+#define FOCUSBACK       (-16)
+#define LASTEVENTCODE   FOCUSBACK
 
 /*
  * Type codes (descriptors and blocks).
@@ -875,11 +1178,6 @@
    struct sdescrip quals[n];}
 
 /*
- * Check whether a number is not a power of 2
- */
-#define not_poweroftwo(a) ((a) & (a-1))
-
-/*
  * C11 atomics.  configure defines HAVE_C11_ATOMICS when the compiler
  * provides <stdatomic.h>.  With them, a few flags and counters shared
  * between threads are atomic objects, read and written with the
@@ -979,6 +1277,16 @@
    #define NEXT_RECID(ctr) ((ctr)++)
 #endif
 
+/*
+ * Why a thread is counted out of the run-time system (threadstate Rtout):
+ *  RtoutLeave after icall.h's LeaveRuntime(), RtoutCall during a call
+ *  through a C prototype, RtoutHost while a host program that embeds the
+ *  run-time system runs on the thread between its calls.
+ */
+#define RtoutLeave 1
+#define RtoutCall 2
+#define RtoutHost 3
+
 #ifdef Concurrent
 
    #define CE_INBOX_SIZE        1024
@@ -1013,6 +1321,12 @@
    #define maps2                (curtstate->Maps2)
    #define maps3                (curtstate->Maps3)
 
+   /* used in fstr.r, uq_seek_pos() */
+   #define uqpos_str            (curtstate->Uqpos_str)
+   #define uqpos_n              (curtstate->Uqpos_n)
+   #define uqpos_cp             (curtstate->Uqpos_cp)
+   #define uqpos_b              (curtstate->Uqpos_b)
+
    /* used in rposix.r */
 
    #define pollctr              (curtstate->Pollctr)
@@ -1042,13 +1356,24 @@
 #define SYNC_GLOBAL_CURTSTATE()  do if (!is_concurrent) global_curtstate = \
       TSTATE_GET(); while (0)
 
-#define TLS_CURTSTATE_ONLY()  struct threadstate *curtstate = TSTATE_GET();
+/*
+ * Many functions use curtstate and curtstate_ce only in some builds,
+ * so the compiler is told that they may go unused.
+ */
+#if defined(__GNUC__) || defined(__clang__)
+#define MayBeUnused __attribute__((unused))
+#else                                   /* __GNUC__ || __clang__ */
+#define MayBeUnused
+#endif                                  /* __GNUC__ || __clang__ */
+
+#define TLS_CURTSTATE_ONLY()  struct threadstate *curtstate MayBeUnused = \
+    TSTATE_GET();
 
 
-#define GET_CURTSTATE()  struct threadstate *curtstate = \
+#define GET_CURTSTATE()  struct threadstate *curtstate MayBeUnused = \
     global_curtstate? global_curtstate: TSTATE_GET();
 
-#define CURTSTATE_CE() struct b_coexpr *curtstate_ce = curtstate->c;
+#define CURTSTATE_CE() struct b_coexpr *curtstate_ce MayBeUnused = curtstate->c;
 
 #ifdef NativeCoswitch
 #define SYNC_CURTSTATE_CE() if (curtstate->c != curtstate_ce) curtstate_ce = curtstate->c;
@@ -1552,6 +1877,9 @@
       #define deref         (curpstate->Deref)
       #define alcbignum     (curpstate->Alcbignum)
       #define alccset       (curpstate->Alccset)
+#ifdef UniconUnicode
+      #define alccset_n     (curpstate->Alccset_n)
+#endif                                  /* UniconUnicode */
       #define alcfile       (curpstate->Alcfile)
       #define alchash       (curpstate->Alchash)
       #define alcsegment    (curpstate->Alcsegment)
@@ -1854,12 +2182,16 @@
 
    #define MTX_OFFHEAP          43
 
+   #define MTX_SOCK_OPEN        44   /* one thread makes a listener */
+
+   #define MTX_CRYPT            45   /* crypt()'s static buffer */
+
    /* This should be the last mutex, becasue it has special initialization*/
-   #define MTX_INITIAL          44
+   #define MTX_INITIAL          46
 
 
    /* total is:  */
-   #define NUM_STATIC_MUTEXES   45
+   #define NUM_STATIC_MUTEXES   47
 
    /* used by wait4GC function*/
 
@@ -2052,7 +2384,7 @@
 
 #define DEC_NARTHREADS_ALWAYS                           \
       do {                                              \
-        int __rv;                                       \
+        int __rv MayBeUnused;                           \
         DEC_NARTHREADS_BASIC;                           \
       } while (0)
 
@@ -2060,7 +2392,7 @@
 #define DEC_NARTHREADS                                  \
       do {                                              \
         if (is_concurrent) {                            \
-          int __rv;                                     \
+          int __rv MayBeUnused;                         \
           DEC_NARTHREADS_BASIC;                         \
         }                                               \
         else                                            \

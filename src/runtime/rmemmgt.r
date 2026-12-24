@@ -12,6 +12,9 @@ static void markblock   (dptr dp);
 static void markblock1  (dptr dp);
 static void markptr             (union block **ptr);
 static void markptr1            (union block **ptr);
+#if defined(Graphics) && defined(Graphics3D)
+static void mark3dattrs (struct u3d_attrs *a);
+#endif
 static void markcoexpr          (struct b_coexpr *cp);
 static int  markdefer           (int kind, void *p);
 static void markdeferred        (void);
@@ -33,6 +36,9 @@ static void markprogram (struct progstate *pstate);
 #ifdef Concurrent
 static void markthreads();
 #endif                                  /* Concurrent */
+#ifdef UniconLibrary
+static void markhandle(dptr dp);
+#endif                                  /* UniconLibrary */
 #if COMPILER
 static void sweep_pfps(struct p_frame *fp);
 #else
@@ -112,7 +118,11 @@ int bsizes[] = {
 #else                                   /* DescriptorDouble */
      sizeof(struct b_real),   /* T_Real (3), real number */
 #endif                                  /* DescriptorDouble */
+#ifdef UniconUnicode
+     0,                       /* T_Cset (4), cset (variable size) */
+#else                                   /* UniconUnicode */
      sizeof(struct b_cset),   /* T_Cset (4), cset */
+#endif                                  /* UniconUnicode */
      sizeof(struct b_file),   /* T_File (5), file block */
      0,                       /* T_Proc (6), procedure block */
      0,                       /* T_Record (7), record block */
@@ -672,6 +682,13 @@ void initalloc(word codesize)
    markblock(&k_main);
    markblock(&k_current);
 
+#ifdef UniconLibrary
+   /*
+    * Values a host program holds through the library's handles.
+    */
+   embed_each_value(markhandle);
+#endif                                  /* UniconLibrary */
+
 
    /*
     * Mark &subject and the cached s2 and s3 strings for map.
@@ -712,6 +729,10 @@ void initalloc(word codesize)
            postqual(&maps3);
         else if (Pointer(maps3))
            markblock(&maps3);
+#ifdef UniconUnicode
+        if (Qual(uqpos_str))                 /* the last uq_seek_pos() string */
+           postqual(&uqpos_str);
+#endif                                  /* UniconUnicode */
 #ifdef Concurrent
        }                /* These two braces match the curtstate loop */
    }            /* and struct threadstate declaration above */
@@ -723,23 +744,28 @@ void initalloc(word codesize)
     */
    {
      wsp ws;
+#ifdef Graphics3D
      wcp wc;
+#endif                            /* Graphics3D */
 
      for (ws = wstates; ws ; ws = ws->next) {
          if (is:file(ws->filep))
             markblock(&(ws->filep));
          if (is:list(ws->listp))
             markblock(&(ws->listp));
+         if (StrLen(ws->keyrest) > 0)
+            postqual(&(ws->keyrest));
 #ifdef Graphics3D
          if (is:list(ws->funclist))
             markblock(&(ws->funclist));
+         mark3dattrs(&ws->start3d);
+         mark3dattrs(&ws->live3d);
 #endif                            /* Graphics3D */
          }
 
 #ifdef Graphics3D
      for (wc = wcntxts; wc ; wc = wc->next) {
-         if (wc->normals) markptr((union block **)&(wc->normals));
-         if (wc->texcoords) markptr((union block **)(&(wc->texcoords)));
+         mark3dattrs(&wc->a3d);
          }
 #endif                            /* Graphics3D */
    }
@@ -941,6 +967,16 @@ static void markthreads()
 }
 #endif                                  /* Concurrent */
 #endif                                  /* MultiProgram || ConcurrentCOMPILER */
+
+#ifdef UniconLibrary
+/*
+ * markhandle - mark a value a host program holds.
+ */
+static void markhandle(dptr dp)
+   {
+   PostDescrip(*dp);
+   }
+#endif                                  /* UniconLibrary */
 
 #ifdef MultiProgram
 /*
@@ -1384,6 +1420,20 @@ int is_in_a_block_region(char *block)
 
    return 0;
 }
+
+#if defined(Graphics) && defined(Graphics3D)
+/*
+ * mark3dattrs - mark the blocks that a set of 3D attributes refers to.
+ */
+static void mark3dattrs(struct u3d_attrs *a)
+{
+   if (a->normals) markptr((union block **)&a->normals);
+   if (a->texcoords) markptr((union block **)&a->texcoords);
+   if (a->colors) markptr((union block **)&a->colors);
+   if (a->shading) markptr((union block **)&a->shading);
+   if (a->fogrec) markptr((union block **)&a->fogrec);
+}
+#endif                                  /* Graphics && Graphics3D */
 
 /*
  * markptr - just like mark block except the object pointing at the block
@@ -2770,8 +2820,11 @@ static void vrfy_Intarray(struct b_intarray *b)
 {
   if ((vrfy & (1<<T_Intarray)) == 0) { return;}
   else {
-    if ((b->listp == NULL) || BAD_PTR(b->listp) || BAD_PTR(b->dims)) {
+    if (BAD_PTR(b->listp) || BAD_PTR(b->dims)) {
       vrfyCrash("Intarray at %p: bad ptr", b);
+    } else if (b->listp == NULL) {
+      /* allocating its header, in alclisthdr(), has set off a collection */
+      if (vrfyOpCtrl & (1<<T_Intarray)) vrfyLog("Intarray at %p: no header", b);
     } else if (vrfyPhase == POST_GC) {
       if (BlkType(b->listp) != T_List) {
         vrfyCrash("Intarray at %p, bad hdr pointer (%p)",
@@ -2798,8 +2851,11 @@ static void vrfy_Realarray(struct b_realarray *b)
 {
   if ((vrfy & (1<<T_Realarray)) == 0) { return;}
   else {
-    if ((b->listp == NULL) || BAD_PTR(b->listp) || BAD_PTR(b->dims)) {
+    if (BAD_PTR(b->listp) || BAD_PTR(b->dims)) {
       vrfyCrash("Realarray at %p: bad ptr", b);
+    } else if (b->listp == NULL) {
+      /* allocating its header, in alclisthdr(), has set off a collection */
+      if (vrfyOpCtrl & (1<<T_Realarray)) vrfyLog("Realarray at %p: no header", b);
     } else if (vrfyPhase == POST_GC) {
       if (BlkType(b->listp) != T_List) {
         vrfyCrash("Realarray at %p, bad hdr pointer (%p)",

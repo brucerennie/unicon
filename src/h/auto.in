@@ -30,9 +30,6 @@
 /* Define if you have the external `altzone' variable. */
 #undef HAVE_ALTZONE
 
-/* Define to 1 if you have the <AL/alut.h> header file. */
-#undef HAVE_AL_ALUT_H
-
 /* Define to 1 if you have the <AL/al.h> header file. */
 #undef HAVE_AL_AL_H
 
@@ -98,9 +95,6 @@
 /* Define to 1 if you have the `fsync' function. */
 #undef HAVE_FSYNC
 
-/* Define to 1 if you have the <FTGL/FTGLExtrdFont.h> header file. */
-#undef HAVE_FTGL_FTGLEXTRDFONT_H
-
 /* Define to 1 if you have the `ftruncate' function. */
 #undef HAVE_FTRUNCATE
 
@@ -140,9 +134,6 @@
 /* Define to 1 if you have the `getuid' function. */
 #undef HAVE_GETUID
 
-/* Define to 1 if you have the <GL/glu.h> header file. */
-#undef HAVE_GL_GLU_H
-
 /* Define to 1 if you have the <GL/gl.h> header file. */
 #undef HAVE_GL_GL_H
 
@@ -164,9 +155,6 @@
 /* Define to 1 if you have the <jpeglib.h> header file. */
 #undef HAVE_JPEGLIB_H
 
-/* Define to 1 if you have lib alut */
-#undef HAVE_LIBALUT
-
 /* Define to 1 if you have lib crypto */
 #undef HAVE_LIBCRYPTO
 
@@ -185,14 +173,11 @@
 /* Define to 1 if you have lib freetype */
 #undef HAVE_LIBFREETYPE
 
-/* Define to 1 if you have lib ftgl */
-#undef HAVE_LIBFTGL
-
 /* Define to 1 if you have the `GL' library (-lGL). */
 #undef HAVE_LIBGL
 
-/* Define to 1 if you have the `GLU' library (-lGLU). */
-#undef HAVE_LIBGLU
+/* Define to 1 if you have lib harfbuzz */
+#undef HAVE_LIBHARFBUZZ
 
 /* Define to 1 if you have lib iodbc */
 #undef HAVE_LIBIODBC
@@ -226,6 +211,9 @@
 
 /* Define to 1 if you have lib openal */
 #undef HAVE_LIBOPENAL
+
+/* Define to 1 if you have lib opus */
+#undef HAVE_LIBOPUS
 
 /* Define to 1 if you have lib png */
 #undef HAVE_LIBPNG
@@ -322,6 +310,9 @@
 
 /* Define to 1 if you have the <openssl/ssl.h> header file. */
 #undef HAVE_OPENSSL_SSL_H
+
+/* Define to 1 if you have the <opus/opus_multistream.h> header file. */
+#undef HAVE_OPUS_OPUS_MULTISTREAM_H
 
 /* Define to 1 if you have the <png.h> header file. */
 #undef HAVE_PNG_H
@@ -528,6 +519,9 @@
 
 /* Enable Operator Overloading */
 #undef OVLD
+
+/* Native Unicode string support */
+#undef UniconUnicode
 
 /* OpenBSD OS */
 #undef OpenBSD

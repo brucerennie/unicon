@@ -80,6 +80,7 @@ jobs:
           mingw-w64-ucrt-x86_64-libffi
           mingw-w64-ucrt-x86_64-pkgconf
           mingw-w64-ucrt-x86_64-sdl3
+          mingw-w64-ucrt-x86_64-opus
           mingw-w64-ucrt-x86_64-freetype
           mingw-w64-ucrt-x86_64-harfbuzz
           mingw-w64-ucrt-x86_64-graphite2
@@ -169,20 +170,19 @@ jobs:
         # each new version from source, and with it whatever that needs:
         # OpenSSL 4 took 7 minutes and CMake did not finish in 20.  The Intel
         # job therefore keeps to what the runner image has (OpenSSL 3,
-        # FreeType, libpng, jpeg-turbo, CMake), adds FTGL, whose package is
-        # pre-built, and builds SDL3 itself.  It goes without libssh and
-        # without coreutils' timeout.
+        # FreeType, libpng, jpeg-turbo, CMake) and builds SDL3 itself.  It
+        # goes without libssh and without coreutils' timeout.
         -  { os: macos-15-intel, name: 'macOS intel', opt: '--enable-werror CC=clang CXX=clang++',
-             brew: '--ignore-dependencies ftgl libffi', ssl: 'openssl@3', sdl: '3.4.22' }
+             brew: '--ignore-dependencies libffi opus', ssl: 'openssl@3', sdl: '3.4.22' }
         -  { os: macos-latest, name: 'macOS arm', opt: '--enable-werror CC=clang CXX=clang++',
-             brew: 'openssl libssh sdl3 freetype ftgl jpeg-turbo libpng coreutils libffi', ssl: 'openssl' }
+             brew: 'openssl libssh sdl3 freetype jpeg-turbo libpng coreutils libffi opus', ssl: 'openssl' }
     steps:
     - name: Checkout
       uses: actions/checkout@v6
 
     # SDL3 makes configure choose the SDL graphics backend (the default on macOS).
-    # FTGL draws 3D text, which the OpenGL tests check; coreutils has the
-    # timeout (as gtimeout) that keeps a hung graphics test from holding up the rest.
+    # coreutils has the timeout (as gtimeout) that keeps a hung graphics test
+    # from holding up the rest.
     # Homebrew is kept from upgrading what the runner image already has.
     - name: Install dependencies
       timeout-minutes: 20
@@ -296,7 +296,10 @@ jobs:
         cfg:
         -  { os: 'ubuntu:22.04',  name: 'Ubuntu 22.04',   opt: '--enable-werror' }
         -  { os: 'ubuntu:24.04',  name: 'Ubuntu 24.04',   opt: '--enable-werror' }
-        -  { os: 'ubuntu:26.04',  name: 'Ubuntu 26.04',   opt: '--enable-werror' }
+        # One runner builds Ubuntu 26.04 twice: without Unicode in the tree,
+        # and with Unicode out of tree, from a clone, one after the other.
+        -  { os: 'ubuntu:26.04',  name: 'Ubuntu 26.04',   opt: '--enable-werror --disable-unicode',
+             oot: 'Unicode', ootopt: '--enable-werror --enable-unicode' }
         -  { os: 'fedora:44',     name: 'Fedora 44',      opt: '--enable-werror' }
         # One runner builds Debian 13 twice: X11 in the tree, and SDL out
         # of tree, from a clone, one after the other.  Both say which graphics they
@@ -347,13 +350,14 @@ jobs:
         case "${{ matrix.cfg.os }}" in
            ubuntu*|debian*)
               apt-get update -q -y
-              # the graphics tests draw in Xvfb; Mesa renders 3D in software
-              DEBIAN_FRONTEND="noninteractive" apt-get install -q -y xvfb libgl1-mesa-dri fonts-dejavu-core
+              # the graphics tests draw in Xvfb; Mesa renders 3D in software,
+              # and xdotool clicks for the picking test
+              DEBIAN_FRONTEND="noninteractive" apt-get install -q -y xvfb libgl1-mesa-dri fonts-dejavu-core xdotool
               DEBIAN_FRONTEND="noninteractive" apt-get install -q -y build-essential make autotools-dev libc6 libgcc-s1 libgl1-mesa-dev
               # names the functions in the C stack a fault outside Unicon prints
               DEBIAN_FRONTEND="noninteractive" apt-get install -q -y libunwind-dev
-              DEBIAN_FRONTEND="noninteractive" apt-get install -q -y libssl-dev libssh-dev libx11-dev libjpeg-dev libpng-dev libglu1-mesa-dev libxft-dev libxpm-dev
-              DEBIAN_FRONTEND="noninteractive" apt-get install -q -y libopenal-dev libalut-dev libogg-dev libvorbis-dev unixodbc-dev libfreetype6-dev libffi-dev
+              DEBIAN_FRONTEND="noninteractive" apt-get install -q -y libssl-dev libssh-dev libx11-dev libjpeg-dev libpng-dev libxft-dev libxpm-dev
+              DEBIAN_FRONTEND="noninteractive" apt-get install -q -y libopenal-dev libogg-dev libvorbis-dev libopus-dev unixodbc-dev libfreetype6-dev libffi-dev
               case "${{ matrix.cfg.ootopt }}" in
                  *enable-sdl-graphics*)
                     DEBIAN_FRONTEND="noninteractive" apt-get install -q -y libsdl3-dev pkg-config libegl1
@@ -362,25 +366,27 @@ jobs:
               ;;
            oracle*)
               dnf -y update
-              dnf -y install git gcc make diffutils libjpeg-turbo-devel libpng-devel libX11-devel mesa-libGL-devel mesa-libGLU-devel
-              dnf -y install openssl-devel libssh-devel unixODBC-devel freetype-devel libXft-devel libXpm-devel libffi-devel
+              dnf -y install git gcc make diffutils libjpeg-turbo-devel libpng-devel libX11-devel mesa-libGL-devel
+              dnf -y install openssl-devel libssh-devel unixODBC-devel freetype-devel libXft-devel libXpm-devel harfbuzz-devel libffi-devel
               dnf -y install xorg-x11-server-Xvfb mesa-dri-drivers dejavu-sans-fonts dejavu-sans-mono-fonts
+              dnf -y --enablerepo=ol8_codeready_builder install openal-soft-devel libogg-devel libvorbis-devel opus-devel
               ;;
            rocky*)
               dnf -y update
-              dnf -y install git gcc make diffutils libjpeg-turbo-devel libpng-devel libX11-devel mesa-libGL-devel mesa-libGLU-devel
-              dnf -y install openssl-devel libssh-devel freetype-devel libXft-devel libXpm-devel libffi-devel
+              dnf -y install git gcc make diffutils libjpeg-turbo-devel libpng-devel libX11-devel mesa-libGL-devel
+              dnf -y install openssl-devel libssh-devel freetype-devel libXft-devel libXpm-devel harfbuzz-devel libffi-devel
               dnf -y install xorg-x11-server-Xvfb mesa-dri-drivers dejavu-sans-fonts dejavu-sans-mono-fonts
+              dnf -y --enablerepo=crb install openal-soft-devel libogg-devel libvorbis-devel opus-devel
               ;;
            fedora*)
               dnf -y update
-              dnf -y install gcc make diffutils libjpeg-turbo-devel libpng-devel libX11-devel mesa-libGL-devel mesa-libGLU-devel
-              dnf -y install openal-soft-devel freealut-devel libogg-devel libvorbis-devel openssl-devel libssh-devel unixODBC-devel freetype-devel libXft-devel libXpm-devel libffi-devel
+              dnf -y install gcc make diffutils libjpeg-turbo-devel libpng-devel libX11-devel mesa-libGL-devel
+              dnf -y install openal-soft-devel libogg-devel libvorbis-devel opus-devel openssl-devel libssh-devel unixODBC-devel freetype-devel libXft-devel libXpm-devel harfbuzz-devel libffi-devel
               dnf -y install xorg-x11-server-Xvfb mesa-dri-drivers dejavu-sans-fonts dejavu-sans-mono-fonts
               ;;
            alpine*)
               apk update
-              apk add build-base diffutils libssh-dev openssl-dev libffi-dev
+              apk add build-base diffutils libssh-dev openssl-dev libffi-dev openal-soft-dev opus-dev
               ;;
             esac
 
@@ -457,7 +463,7 @@ jobs:
       run: sh config/scripts/ci-build.sh logs "${{ matrix.cfg.oot }}"
 
   Alpine:
-    name: Alpine ${{ matrix.platform.arch }}
+    name: Alpine ${{ matrix.platform.arch }}${{ matrix.platform.variant }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -466,6 +472,7 @@ jobs:
         platform:
          -  { arch: riscv64, configure_opt: "", make_flags: '-j8' } # emulated
          -  { arch: x86, configure_opt: "", make_flags: '-j4' }
+         -  { arch: x86, configure_opt: "--enable-unicode", make_flags: '-j4', variant: '-unicode' }
     steps:
     - name: Install extra dependencies
       shell: 'sh'
@@ -483,6 +490,8 @@ jobs:
           openssl-dev
           libssh-dev
           libffi-dev
+          openal-soft-dev
+          opus-dev
 
     - name: Checkout
       uses: actions/checkout@v6
@@ -518,7 +527,7 @@ jobs:
       if: ${{ always() && steps.build.outcome == 'success' }}
       uses: actions/upload-artifact@v6
       with:
-        name: test-report-Alpine-${{ matrix.platform.arch }}
+        name: test-report-Alpine-${{ matrix.platform.arch }}${{ matrix.platform.variant }}
         path: tests/test-report.txt
         if-no-files-found: warn
 
@@ -574,7 +583,7 @@ jobs:
         termux 'export DEBIAN_FRONTEND=noninteractive;
           apt-get update &&
           apt-get -y -o Dpkg::Options::=--force-confnew full-upgrade &&
-          apt-get -y install clang make diffutils git zlib openssl libandroid-glob &&
+          apt-get -y install clang make diffutils git zlib openssl libandroid-glob openal-soft libopus &&
           git config --global --add safe.directory /work'
 
     - name: Configure
@@ -696,8 +705,9 @@ jobs:
         # outside the source tree, which is made read-only next.
         sudo apt-get install -q -y devscripts equivs
         (cd "$RUNNER_TEMP" && sudo mk-build-deps --install --remove "$GITHUB_WORKSPACE/debian/control")
-        # the graphics tests draw in Xvfb; Mesa renders 3D in software
-        sudo apt-get install -q -y xvfb libgl1-mesa-dri
+        # the graphics tests draw in Xvfb; Mesa renders 3D in software,
+        # and xdotool clicks for the picking test
+        sudo apt-get install -q -y xvfb libgl1-mesa-dri xdotool
 
     # The builds must not write to the source tree, so take the permission
     # away, and keep the builds and their reports outside it.
@@ -807,16 +817,13 @@ jobs:
         # Compiler threads follow interpreter threads unless turned off.
         # These two jobs must say which compiler they are testing.
         -  { os: ubuntu-latest, name: 'iconc',            opt: '--disable-iconcurrency --enable-werror --enable-ffi',
-             programs: 'iconc programs', icontests: true }
+             programs: 'iconc programs' }
         -  { os: ubuntu-latest, name: 'Concurrent iconc', opt: '--enable-iconcurrency --enable-werror --enable-ffi',
-             programs: 'Concurrent iconc programs', icontests: false }
+             programs: 'Concurrent iconc programs' }
     env:
       CI_CONFIGS: |
         ${{ matrix.cfg.name }}|oot|${{ matrix.cfg.opt }}
       CI_REPORTS: ci-reports
-      # The commit of github.com/proebsting/icon-tests that tests/icon-tests
-      # holds the known results for.
-      ICON_TESTS_REF: 9fca7d995e5cfa13f29c7b722a66164da4e054b0
 
     steps:
     - name: Checkout
@@ -840,8 +847,9 @@ jobs:
         sudo apt-get install -q -y devscripts equivs
         # mk-build-deps leaves its package files in the current directory
         (cd "$RUNNER_TEMP" && sudo mk-build-deps --install --remove "$GITHUB_WORKSPACE/debian/control")
-        # the graphics tests draw in Xvfb; Mesa renders 3D in software
-        sudo apt-get install -q -y xvfb libgl1-mesa-dri
+        # the graphics tests draw in Xvfb; Mesa renders 3D in software,
+        # and xdotool clicks for the picking test
+        sudo apt-get install -q -y xvfb libgl1-mesa-dri xdotool
 
     - name: Set up the builds
       run: sh config/scripts/ci-build.sh setup
@@ -859,28 +867,6 @@ jobs:
     - name: Test
       if: ${{ !cancelled() && steps.build.outcome == 'success' }}
       run: sh config/scripts/ci-build.sh test "${{ matrix.cfg.name }}" -C tests Test-uniconc
-
-    # The conformance checks and correctness programs of icon-tests, run
-    # by the interpreter and compiled by iconc, against the known results
-    # in tests/icon-tests.  The iconc job runs them once.
-    - name: Fetch icon-tests
-      id: icontests
-      if: ${{ !cancelled() && matrix.cfg.icontests && steps.build.outcome == 'success' }}
-      run: |
-        git clone -q https://github.com/proebsting/icon-tests "$RUNNER_TEMP/icon-tests"
-        git -C "$RUNNER_TEMP/icon-tests" checkout -q "$ICON_TESTS_REF"
-
-    - name: icon-tests interpreter
-      if: ${{ !cancelled() && steps.icontests.outcome == 'success' }}
-      run: >-
-        sh tests/icon-tests/run.sh -b "$(sh config/scripts/ci-build.sh dir "${{ matrix.cfg.name }}")/bin"
-        -o "$CI_REPORTS/icon-tests interpreter" interp "$RUNNER_TEMP/icon-tests"
-
-    - name: icon-tests iconc
-      if: ${{ !cancelled() && steps.icontests.outcome == 'success' }}
-      run: >-
-        sh tests/icon-tests/run.sh -b "$(sh config/scripts/ci-build.sh dir "${{ matrix.cfg.name }}")/bin"
-        -o "$CI_REPORTS/icon-tests iconc" iconc "$RUNNER_TEMP/icon-tests"
 
     - name: Test report
       if: ${{ !cancelled() }}
@@ -918,6 +904,91 @@ jobs:
     - name: Logs
       if: ${{ always() }}
       run: sh config/scripts/ci-build.sh logs "${{ matrix.cfg.name }}"
+
+
+  # The conformance checks and correctness programs of icon-tests
+  # (github.com/proebsting/icon-tests) and nothing else, run by the
+  # interpreter and compiled by iconc, against the known results in
+  # tests/icon-tests.  One build serves both runs.  It has the features
+  # the checks look at, each asked for by name: graphics, since a check
+  # compares &features with the graphics functions, and plugins for
+  # loadfunc.  No check opens a window, so the build needs X11 alone.
+  Conformance:
+    runs-on: ubuntu-latest
+    name: Icon conformance
+    timeout-minutes: 30
+    env:
+      CI_CONFIGS: |
+        Icon conformance|oot|--enable-concurrency --enable-iconc --disable-iconcurrency --enable-pattern --enable-multiprograms --enable-native-coswitch --enable-inline-generators --enable-plugins --enable-graphics --disable-sdl-graphics --disable-graphics3d --disable-audio --disable-voip --disable-database --disable-ssl --disable-ssh --disable-ffi --enable-werror
+      CI_REPORTS: ci-reports
+      # The commit of github.com/proebsting/icon-tests that tests/icon-tests
+      # holds the known results for.
+      ICON_TESTS_REF: 933e6df7fdeaff41524615fad1a73ba0c62b02ad
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v6
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update -q -y
+        sudo apt-get install -q -y libx11-dev
+
+    - name: Set up the builds
+      run: sh config/scripts/ci-build.sh setup
+
+    - name: Configure
+      id: conf
+      run: sh config/scripts/ci-build.sh configure "Icon conformance"
+
+    - name: Build
+      id: build
+      if: ${{ !cancelled() && steps.conf.outcome == 'success' }}
+      run: sh config/scripts/ci-build.sh make "Icon conformance"
+
+    - name: Fetch icon-tests
+      id: icontests
+      if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      run: |
+        git clone -q https://github.com/proebsting/icon-tests "$RUNNER_TEMP/icon-tests"
+        git -C "$RUNNER_TEMP/icon-tests" checkout -q "$ICON_TESTS_REF"
+
+    - name: Test interpreter
+      if: ${{ !cancelled() && steps.icontests.outcome == 'success' }}
+      run: >-
+        sh tests/icon-tests/run.sh -b "$(sh config/scripts/ci-build.sh dir "Icon conformance")/bin"
+        -o "$CI_REPORTS/interpreter" interp "$RUNNER_TEMP/icon-tests"
+
+    - name: Test iconc
+      if: ${{ !cancelled() && steps.icontests.outcome == 'success' }}
+      run: >-
+        sh tests/icon-tests/run.sh -b "$(sh config/scripts/ci-build.sh dir "Icon conformance")/bin"
+        -o "$CI_REPORTS/iconc" iconc "$RUNNER_TEMP/icon-tests"
+
+    # A build or a fetch that failed has no results; this writes a report
+    # that says so.
+    - name: Test report
+      if: ${{ !cancelled() && steps.icontests.outcome != 'success' }}
+      run: |
+        if [ "${{ steps.build.outcome }}" = success ]; then
+          mkdir -p "$CI_REPORTS/Icon conformance"
+          echo "Result: FAIL  (icon-tests was not fetched)" |
+            tee "$CI_REPORTS/Icon conformance/test-report.txt"
+        else
+          sh config/scripts/ci-build.sh report "Icon conformance"
+        fi
+
+    - name: Upload test report
+      if: always()
+      uses: actions/upload-artifact@v6
+      with:
+        name: test-report-Conformance
+        path: ci-reports/
+        if-no-files-found: warn
+
+    - name: Logs
+      if: ${{ always() }}
+      run: sh config/scripts/ci-build.sh logs "Icon conformance"
 
 
   Threads:
@@ -1041,6 +1112,185 @@ jobs:
         name: test-report-Threads-${{ matrix.cfg.name }}
         path: tests/thread/test-report.txt
         if-no-files-found: warn
+
+  # libunicon, the run-time system as a shared library: the whole suite
+  # with the library built, the ffi and embedding tests compiled by
+  # concurrent iconc, and the embedding tests with Unicode strings under
+  # the thread sanitizer.
+  Libunicon:
+    runs-on: ubuntu-latest
+    name: libunicon
+    timeout-minutes: 60
+    env:
+      CI_CONFIGS: |
+        libunicon|oot|--enable-libunicon --enable-iconcurrency --enable-werror --enable-ffi --disable-unicode
+        libunicon TSan|oot|--enable-libunicon --enable-tsan --enable-debug --enable-ffi --enable-unicode
+      CI_REPORTS: ci-reports
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v6
+
+    # The runner user cannot write this root-owned directory, so tar exits 2 on restore.
+    - name: Prepare apt cache directory
+      run: |
+        sudo mkdir -p /var/cache/apt/archives
+        sudo chmod a+rwx /var/cache/apt/archives
+    - name: Cache apt packages
+      uses: actions/cache@v5
+      with:
+        path: /var/cache/apt/archives/*.deb
+        key: apt-features-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('debian/control') }}
+        restore-keys: apt-features-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update -q -y
+        sudo apt-get install -q -y devscripts equivs
+        # mk-build-deps leaves its package files in the current directory,
+        # and the out-of-tree check requires the source tree to stay clean
+        (cd "$RUNNER_TEMP" && sudo mk-build-deps --install --remove "$GITHUB_WORKSPACE/debian/control")
+        # the graphics tests draw in Xvfb; Mesa renders 3D in software;
+        # the embedding tests load libunicon from Python
+        sudo apt-get install -q -y xvfb libgl1-mesa-dri python3
+
+    # TSan in GCC 13 cannot place its shadow memory when the kernel uses 32
+    # bits of mmap randomization, as recent Ubuntu kernels do.
+    - name: Sanitizer memory layout
+      run: sudo sysctl -w vm.mmap_rnd_bits=28
+
+    - name: Set up the builds
+      run: sh config/scripts/ci-build.sh setup
+
+    - name: Configure libunicon
+      id: conf1
+      run: sh config/scripts/ci-build.sh configure "libunicon"
+
+    - name: Build libunicon
+      id: build1
+      if: ${{ !cancelled() && steps.conf1.outcome == 'success' }}
+      run: sh config/scripts/ci-build.sh make "libunicon"
+
+    - name: Configure libunicon TSan
+      id: conf2
+      if: ${{ !cancelled() }}
+      run: sh config/scripts/ci-build.sh configure "libunicon TSan"
+
+    - name: Build libunicon TSan
+      id: build2
+      if: ${{ !cancelled() && steps.conf2.outcome == 'success' }}
+      run: sh config/scripts/ci-build.sh make "libunicon TSan"
+
+    - name: Check the out-of-tree build of libunicon
+      if: ${{ !cancelled() && steps.build1.outcome == 'success' }}
+      run: sh config/scripts/ci-build.sh oot-check "libunicon"
+
+    - name: Test libunicon
+      if: ${{ !cancelled() && steps.build1.outcome == 'success' }}
+      run: sh config/scripts/ci-build.sh test "libunicon"
+
+    - name: Test report libunicon
+      if: ${{ !cancelled() }}
+      run: sh config/scripts/ci-build.sh report "libunicon"
+
+    # The tests themselves compiled by iconc (unicon -C -fa); the programs
+    # that the hosts load stay icode.  Every test with expected output has
+    # to pass: one that fails, is skipped, or does not run because make
+    # stops fails the step.
+    - name: Test libunicon with concurrent iconc
+      if: ${{ !cancelled() && steps.build1.outcome == 'success' }}
+      run: |
+        set -o pipefail
+        d=$(sh config/scripts/ci-build.sh dir "libunicon")
+        status=0
+        for t in ffi embed; do
+          make -C "$d/tests/$t" Clean >/dev/null 2>&1
+          make -s -C "$d/tests/$t" Test UC="$d/bin/unicon -C -fa" 2>&1 |
+            tee "$RUNNER_TEMP/iconc-$t.txt" || status=1
+          if grep -q FAIL "$RUNNER_TEMP/iconc-$t.txt"; then
+            cat "$d"/tests/$t/*.diff 2>/dev/null
+            status=1
+          fi
+          awk -v suite=$t -v want="$(cd tests/$t/stand && echo *.std)" '
+            match($0, /\[Testing [^]]*\]/) { t = substr($0, RSTART + 9, RLENGTH - 10) }
+            /pass$/ { passed[t] = 1 }
+            END { n = split(want, w, " ")
+                  for (i = 1; i <= n; i++) {
+                    sub(/\.std$/, "", w[i])
+                    if (!(w[i] in passed)) { print suite ": " w[i] " did not pass"; bad = 1 }
+                  }
+                  exit bad }' "$RUNNER_TEMP/iconc-$t.txt" || status=1
+        done
+        exit $status
+
+    - name: Test libunicon TSan
+      if: ${{ !cancelled() && steps.build2.outcome == 'success' }}
+      run: |
+        set -o pipefail
+        d=$(sh config/scripts/ci-build.sh dir "libunicon TSan")
+        mkdir -p "$RUNNER_TEMP/tsan"
+        status=0
+        TSAN_OPTIONS="log_path=$RUNNER_TEMP/tsan/embed suppressions=$GITHUB_WORKSPACE/tests/thread/tsan.supp report_thread_leaks=0" \
+          make -s -C "$d/tests/embed" Test 2>&1 | tee "$RUNNER_TEMP/tsan-results.txt" || status=1
+        if grep -q FAIL "$RUNNER_TEMP/tsan-results.txt"; then
+          cat "$d"/tests/embed/*.diff 2>/dev/null
+          status=1
+        fi
+        awk -v want="$(cd tests/embed/stand && echo *.std)" '
+          match($0, /\[Testing [^]]*\]/) { t = substr($0, RSTART + 9, RLENGTH - 10) }
+          /pass$/ { passed[t] = 1 }
+          END { n = split(want, w, " ")
+                for (i = 1; i <= n; i++) {
+                  sub(/\.std$/, "", w[i])
+                  if (!(w[i] in passed)) { print "embed: " w[i] " did not pass"; bad = 1 }
+                }
+                exit bad }' "$RUNNER_TEMP/tsan-results.txt" || status=1
+        for log in "$RUNNER_TEMP"/tsan/*; do
+          [ -f "$log" ] || continue
+          echo "=== $log"
+          cat "$log"
+          status=1
+        done
+        exit $status
+
+    - name: Install libunicon
+      id: install1
+      if: ${{ !cancelled() && steps.build1.outcome == 'success' }}
+      run: sh config/scripts/ci-build.sh install-check "libunicon"
+
+    # unicon -shared from the installed tree, and a C program that calls
+    # the library it builds.
+    - name: Use the installed libunicon
+      if: ${{ !cancelled() && steps.install1.outcome == 'success' }}
+      run: |
+        sudo make -C "$(sh config/scripts/ci-build.sh dir "libunicon")" install
+        unicon=/usr/local/bin/unicon
+        rt="$($unicon -features | sed -n 's/^Libraries at //p')/rt"
+        mkdir -p "$RUNNER_TEMP/installed" && cd "$RUNNER_TEMP/installed"
+        printf '%s\n' '$export "long twice(long n)"' \
+          'procedure twice(n)' '   return 2 * n' 'end' > twice.icn
+        printf '%s\n' '#include <stdio.h>' '#include "twice.h"' \
+          'int main(void) { printf("%ld\n", twice(21)); return 0; }' > host.c
+        "$unicon" -s -shared twice.icn
+        cc -o host -I"$rt/include" host.c -L. -ltwice -Wl,-rpath,"$PWD"
+        test "$(./host)" = 42
+
+    - name: Upload test report
+      if: always()
+      uses: actions/upload-artifact@v6
+      with:
+        name: test-report-Libunicon
+        path: ci-reports/
+        if-no-files-found: warn
+
+    - name: Logs libunicon
+      if: ${{ always() }}
+      run: sh config/scripts/ci-build.sh logs "libunicon"
+
+    - name: Logs libunicon TSan
+      if: ${{ always() }}
+      run: sh config/scripts/ci-build.sh logs "libunicon TSan"
+
   # One FreeBSD VM builds Unicon twice, one after the other: X11 graphics
   # in the tree, and SDL graphics out of tree from a clone.  Each says
   # which graphics it wants, and the SDL build uses the system compiler,
@@ -1072,10 +1322,10 @@ jobs:
         # names the functions in the C stack a fault outside Unicon prints
         pkg install -y -f libunwind
         # X11 graphics and 3D, and an X server with no screen for their tests
-        pkg install -y -f pkgconf libX11 libXft libXpm png jpeg-turbo freetype2 mesa-libs mesa-dri libGLU ftgl
+        pkg install -y -f pkgconf libX11 libXft libXpm png jpeg-turbo freetype2 mesa-libs mesa-dri
         pkg install -y -f xorg-vfbserver xkbcomp xkeyboard-config font-misc-misc font-alias dejavu
-        # SDL graphics
-        pkg install -y -f sdl3
+        # SDL graphics, and sound
+        pkg install -y -f sdl3 opus
 
    # A prefix outside /usr/local, so the Install steps check a user-chosen prefix.
    - name: Set up the builds
@@ -1314,7 +1564,8 @@ jobs:
       prepare: |
         pkgman refresh
         pkgman install -y cmd:gcc cmd:make cmd:autoconf cmd:git cmd:diff \
-          devel:libz devel:libssl devel:libcrypto devel:libssh devel:libffi
+          devel:libz devel:libssl devel:libcrypto devel:libssh devel:libffi \
+          devel:libopenal devel:libopus
 
    # Haiku does not receive GITHUB_* over ssh. The action injects them only
    # for its prepare/run scripts, rewriting the runner path to
@@ -1457,8 +1708,9 @@ jobs:
         sudo apt-get install -q -y build-essential fakeroot devscripts equivs dh-autoreconf
         # mk-build-deps leaves its package files in the current directory
         (cd "$RUNNER_TEMP" && sudo mk-build-deps --install --remove "$GITHUB_WORKSPACE/debian/control")
-        # the graphics tests draw in Xvfb; Mesa renders 3D in software
-        sudo apt-get install -q -y xvfb libgl1-mesa-dri
+        # the graphics tests draw in Xvfb; Mesa renders 3D in software,
+        # and xdotool clicks for the picking test
+        sudo apt-get install -q -y xvfb libgl1-mesa-dri xdotool
 
     - name: Configure
       run: ./configure ${{ matrix.cfg.opt }}
@@ -1539,7 +1791,9 @@ jobs:
       - Haiku
       - DebianPkg
       - Compiler
+      - Conformance
       - Threads
+      - Libunicon
     runs-on: ubuntu-latest
     steps:
       - name: Download all test-report artifacts
