@@ -220,7 +220,7 @@ int activate(dptr val, struct b_coexpr *ncp, dptr result)
       return A_Continue;
       }
    else
-   if (IS_TS_THREAD(ncp->status) && IS_TS_ASYNC(ncp->status)){
+   if (IS_TS_THREAD(ncp->status) && IS_TS_ASYNC(LOAD_FLAGS(ncp->status))){
       /*
        * Tended: the waits below run counted out, so a collection may move
        * the list block while this thread sleeps.
@@ -870,8 +870,7 @@ operator{0,1} <@ rcv(x,y)
             status = (tb != -1);
 #endif
             if (!status) fail;
-            StrLoc(desc) = sbuf;
-            StrLen(desc) = tb;
+            MakeStr(sbuf, tb, &desc);
             return desc;
          }
         else fail;
@@ -973,7 +972,7 @@ operator{0,1} <<@ rcvbk(x,y)
 
 #ifdef PosixFns
       if (status & Fs_Socket) {
-         StrLen(s) = 0;
+         SetStrLen(s, 0);
          do {
             if (ReadWaitClosed(y, 0))
                runerr(212, y);
@@ -1003,8 +1002,8 @@ operator{0,1} <<@ rcvbk(x,y)
             Protect(sptr = alcstr(sbuf,rlen), runerr(0));
             if (StrLen(s) == 0)
                StrLoc(s) = sptr;
-            StrLen(s) += rlen;
-            if (StrLoc(s) [ StrLen(s) - 1 ] == '\n') { StrLen(s)--; break; }
+            SetStrLen(s, StrLen(s) + (rlen));
+            if (StrLoc(s) [ StrLen(s) - 1 ] == '\n') { SetStrLen(s, StrLen(s) - 1); break; }
             else {
                /* no newline to trim; EOF? */
                }
@@ -1077,6 +1076,7 @@ operator{0,1} <<@ rcvbk(x,y)
             return d;
 
          default :{
+#ifdef Concurrent
             struct timespec   ts;
             struct timeval    tp;
             gettimeofday(&tp, NULL);
@@ -1096,6 +1096,7 @@ operator{0,1} <<@ rcvbk(x,y)
                ts.tv_sec  = tp.tv_sec +  x / 1000 + 1;
                ts.tv_nsec = (tp.tv_usec-1000000) * 1000;
                }
+#endif                                  /* Concurrent */
 
             MUTEX_LOCKBLK_CONTROLLED(hp, "receive(): list mutex");
 #ifdef Arrays
@@ -1106,8 +1107,20 @@ operator{0,1} <<@ rcvbk(x,y)
 #endif                                  /* Arrays */
             if (hp->size==0){
 #ifdef Concurrent
+               /*
+                * As in receive(): a wakeup with nothing queued waits
+                * again until the deadline, unless the producer is gone.
+                */
                hp->empty++;
-               CV_TIMEDWAIT_EMPTYBLK(hp, ts);
+               while (hp->size==0 && (!peer || peer->alive>=0)) {
+                  gettimeofday(&tp, NULL);
+                  if (tp.tv_sec > ts.tv_sec ||
+                      (tp.tv_sec == ts.tv_sec &&
+                       tp.tv_usec >= ts.tv_nsec / 1000))
+                     break;
+                  CV_SIGNAL_FULLBLK(hp);
+                  CV_TIMEDWAIT_EMPTYBLK(hp, ts);
+                  }
                hp->empty--;
 #endif                                  /* Concurrent */
                if (hp->size==0){

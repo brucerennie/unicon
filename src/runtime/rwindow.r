@@ -38,7 +38,7 @@ int canvas_serial, context_serial;
 
 /* Used by the FreeType (3D) fonts subsystem. */
 wfont gfont;
-wfont *start_font, *end_font, *curr_font;
+wfont *start_font, *end_font;
 
 #ifdef MSWindows
 extern wclrp scp;
@@ -88,8 +88,11 @@ char *evquesub(wbp w, int i)
  */
 int wgetevent(wbp w, dptr res, int t)
    {
-   struct descrip xdesc, ydesc, pickdesc;
+   struct descrip xdesc, ydesc;
+#ifdef Graphics3D
+   struct descrip pickdesc;
    struct b_list *hp;
+#endif                                  /* Graphics3D */
    uword i;
    int retval;
    int waited = 0;
@@ -220,6 +223,65 @@ int wgetchne(wbp w, dptr res)
    }
 
 /*
+ * charkey(c, d) - d gets what Event() returns for a key that types the
+ * character c: a string of one byte if it is in Latin-1, and of its UTF-8
+ * bytes if not.  The strings last as long as the program.
+ */
+void charkey(int c, dptr d)
+   {
+   static char *pages[0x1100];
+#ifdef Concurrent
+   static pthread_mutex_t mtx = PTHREAD_MUTEX_INITIALIZER;
+#endif                                  /* Concurrent */
+   char *s;
+   int n;
+
+   if (c < 256 || c > 0x10FFFF) {
+      StrLoc(*d) = (char *)&allchars[FromAscii(c) & 0xFF];
+      SetStrLen(*d, 1);
+      return;
+      }
+#ifdef Concurrent
+   pthread_mutex_lock(&mtx);
+#endif                                  /* Concurrent */
+   if (pages[c >> 8] == NULL)           /* 256 characters, of up to 4 bytes */
+      pages[c >> 8] = calloc(256, 4);
+   s = pages[c >> 8];
+   if (s != NULL) {
+      s += 4 * (c & 0xFF);
+      if (c < 0x800) {
+         s[0] = 0xC0 | (c >> 6);
+         s[1] = 0x80 | (c & 0x3F);
+         }
+      else if (c < 0x10000) {
+         s[0] = 0xE0 | (c >> 12);
+         s[1] = 0x80 | ((c >> 6) & 0x3F);
+         s[2] = 0x80 | (c & 0x3F);
+         }
+      else {
+         s[0] = 0xF0 | (c >> 18);
+         s[1] = 0x80 | ((c >> 12) & 0x3F);
+         s[2] = 0x80 | ((c >> 6) & 0x3F);
+         s[3] = 0x80 | (c & 0x3F);
+         }
+      }
+#ifdef Concurrent
+   pthread_mutex_unlock(&mtx);
+#endif                                  /* Concurrent */
+   if (s == NULL) {                     /* no memory: its number */
+      MakeInt(c, d);
+      return;
+      }
+   n = (c < 0x800) ? 2 : (c < 0x10000) ? 3 : 4;
+   StrLoc(*d) = s;
+   SetStrLen(*d, n);
+#ifdef UniconUnicode
+   SetUniQual(*d);
+   SetCpCount(*d, 1);
+#endif                                  /* UniconUnicode */
+   }
+
+/*
  * get event from window (drop mouse events), with echo
  *
  * returns 1 for success, -1 if window died, -2 for malformed queue, -3 for EOF
@@ -291,6 +353,45 @@ wsp getactivewindow()
    }
 
 /*
+ * addkey(w, s, l, max, key) - add the string that a key typed to the l bytes
+ * before s, as far as there is room for max, and return how many there are
+ * then.  The window keeps the bytes that do not fit, and oldkey(w, s, max)
+ * gives them to the next read.  delkey(s, l) does so after a backspace.
+ */
+static long addkey(wbp w, char *s, long l, long max, dptr key)
+   {
+   long len = (long)StrLen(*key);       /* more than 1 for UTF-8 */
+   long n = (len > max - l) ? max - l : len;
+
+   memcpy(s, StrLoc(*key), n);
+   if (len > n)
+      MakeStr(StrLoc(*key) + n, len - n, &w->window->keyrest);
+   return l + n;
+   }
+
+static long oldkey(wbp w, char *s, long max)
+   {
+   struct descrip rest;
+
+   rest = w->window->keyrest;
+   if (StrLen(rest) == 0) return 0;
+   MakeStr("", 0, &w->window->keyrest);
+   return addkey(w, s, 0, max, &rest);
+   }
+
+static long delkey(char *s, long l)
+   {
+   int n = 1, c;                        /* bytes of the last character */
+
+   if (l == 0) return 0;
+   while (n < 4 && n < l && (s[-n] & 0xC0) == 0x80) n++;
+   c = s[-n] & 0xFF;
+   if (c < 0xC0 || n != ((c < 0xE0) ? 2 : (c < 0xF0) ? 3 : 4))
+      n = 1;                            /* not UTF-8 */
+   return l - n;
+   }
+
+/*
  * wlongread(s,elsize,nelem,f) -- read string from window for reads(w)
  *
  * returns length(>=0) for success, -1 if window died, -2 for malformed queue
@@ -301,8 +402,10 @@ int wlongread(char *s, int elsize, int nelem, FILE *f)
    int c;
    tended char *ts = s;
    struct descrip foo;
-   long l = 0, bytes = elsize * nelem;
+   long n, l = 0, bytes = elsize * nelem;
 
+   l = oldkey((wbp)f, ts, bytes);
+   ts += l;
    while (l < bytes) {
      c = wgetche((wbp)f, &foo);
      if (c == -3 && l > 0)
@@ -313,10 +416,14 @@ int wlongread(char *s, int elsize, int nelem, FILE *f)
      switch(c) {
        case '\177':
        case '\010':
-         if (l > 0) { ts--; l--; }
+         n = delkey(ts, l);
+         ts += n - l;                   /* s itself may have moved */
+         l = n;
          break;
        default:
-         *ts++ = c; l++;
+         n = addkey((wbp)f, ts, l, bytes, &foo);
+         ts += n - l;
+         l = n;
          break;
        }
      }
@@ -333,9 +440,11 @@ int wgetstrg(char *s, long  maxlen, FILE *f)
    {
    int c;
    tended char *ts = s;
-   long l = 0;
+   long n, l = 0;
    struct descrip foo;
 
+   l = oldkey((wbp)f, ts, maxlen);
+   ts += l;
    while (l < maxlen) {
       c = wgetche((wbp)f,&foo);
       if (c == -3 && l > 0)
@@ -346,13 +455,17 @@ int wgetstrg(char *s, long  maxlen, FILE *f)
       switch(c) {
         case '\177':
         case '\010':
-          if (l > 0) { ts--; l--; }
+          n = delkey(ts, l);
+          ts += n - l;                  /* s itself may have moved */
+          l = n;
           break;
         case '\r':
         case '\n':
           return l;
         default:
-          *ts++ = c; l++;
+          n = addkey((wbp)f, ts, l, maxlen, &foo);
+          ts += n - l;
+          l = n;
           break;
         }
       }
@@ -639,10 +752,10 @@ void wputstr(wbp w, char *s, int len)
       while (StrLen(result) + len + j + 1 > 32700) {
          while((StrLen(result) > 0) && (StrLoc(result)[0] != '\n')) {
             StrLoc(result) ++;
-            StrLen(result) --;
+            SetStrLen(result, StrLen(result) - 1);
             }
          if (StrLen(result) > 0) {
-            StrLoc(result)++; StrLen(result)--;
+            StrLoc(result)++; SetStrLen(result, StrLen(result) - 1);
             }
          }
 
@@ -822,7 +935,10 @@ static int texturephrase(char *buf, long *r, long *g, long *b, long *a);
 
 int parsecolor(wbp w, char *buf, long *r, long *g, long *b, long *a)
    {
-   int len, mul, texture;
+   int len, mul;
+#ifdef Graphics3D
+   int alpha = 0;                       /* set when the text gives one */
+#endif                                  /* Graphics3D */
    char *fmt, c;
    double dr, dg, db, da = 1.0;
 
@@ -837,13 +953,16 @@ int parsecolor(wbp w, char *buf, long *r, long *g, long *b, long *a)
    /* try interpreting as four comma-separated numbers */
    if (sscanf(buf, "%lf,%lf,%lf,%lf%c", &dr, &dg, &db, &da, &c) == 4) {
       *a = da;
+      alpha = 1;
       goto RGBnums;
       }
 #endif                                  /* Graphics3D */
 
    /* try interpreting as three comma-separated numbers */
    if (sscanf(buf, "%lf,%lf,%lf%c", &dr, &dg, &db, &c) == 3) {
+#ifdef Graphics3D
 RGBnums:
+#endif                                  /* Graphics3D */
       *r = dr;
       *g = dg;
       *b = db;
@@ -861,18 +980,24 @@ RGBnums:
 #ifdef Graphics3D
                                 /* unless you are in 3D using normalized */
          if (w->context->is_3D && dr>=0 && dr<=1.0 &&
-             dg>=0 && dg<=1.0 && db>=0 && db<=1.0)
+             dg>=0 && dg<=1.0 && db>=0 && db<=1.0 && da>=0 && da<=1.0)
             goto normalized;
 #endif                                  /* Graphics3D */
       case 1:                   /* convert app 24-bit color to 48-bits */
          *r *= 257;
          *g *= 257;
          *b *= 257;
+#ifdef Graphics3D
+         if (alpha && w->context->is_3D)        /* on the same scale */
+            *a *= 257;
+#endif                                  /* Graphics3D */
          break;
       case 2:                   /* no-op, 48 bit color is internal default */
          break;
       case 3:
+#ifdef Graphics3D
 normalized:
+#endif                                  /* Graphics3D */
          *r = dr * 65535;
          *g = dg * 65535;
          *b = db * 65535;
@@ -880,7 +1005,8 @@ normalized:
          }
 
 
-      if (*r>=0 && *r<=65535 && *g>=0 && *g<=65535 && *b>=0 && *b<=65535)
+      if (*r>=0 && *r<=65535 && *g>=0 && *g<=65535 && *b>=0 && *b<=65535 &&
+          *a>=0 && *a<=65535)
          return Succeeded;
       else
          return Failed;
@@ -914,7 +1040,7 @@ normalized:
       }
 
 #ifdef Graphics3D
-   if ((texture = texturephrase(buf, r, g, b, a))) {
+   if (texturephrase(buf, r, g, b, a)) {
       return Failed; /* not handling textures yet */
       }
    else
@@ -2165,9 +2291,9 @@ static int jpegread(char *filename, int p, struct imgdata *imd)
    struct my_error_mgr jerr;
    JSAMPARRAY buffer;
    unsigned char *row_ptr;
-   int row_stride, row_stride_shift;
+   long row_stride, row_stride_shift;
    int i, orient;
-   static FILE *jpg_f = NULL;                   /* input file */
+   FILE *jpg_f;                         /* input file */
 
       if ((jpg_f = fopen(filename, "rb")) == NULL)
          return Failed;
@@ -2236,8 +2362,12 @@ static int jpegread(char *filename, int p, struct imgdata *imd)
          }
       }
 
-      imd->data = calloc(row_stride*cinfo.output_height,
-                         sizeof(unsigned char));
+      imd->data = calloc(cinfo.output_height, row_stride);
+      if (imd->data == NULL) {
+         jpeg_destroy_decompress(&cinfo);
+         fclose(jpg_f);
+         return Failed;
+         }
    /*
     * Make a one-row-high sample array that will go away when done with image
     */
@@ -2306,6 +2436,9 @@ int readJPEG(char *filename, int p, struct imgdata *imd)
    if (r == Failed){
       if (imd->paltbl) free(imd->paltbl);
       if (imd->data) free(imd->data);
+      imd->paltbl = NULL;
+      imd->data = NULL;
+      imd->width = imd->height = 0;     /* wmap() draws an image with a width */
       return Failed;
       }
 
@@ -2323,14 +2456,17 @@ static int pngread(char *filename, int p, struct imgdata *imd)
 {
    unsigned char header[8];
    int  bit_depth, color_type;
+   int keepalpha = 0;
    double  gamma;
    png_uint_32  i, rowbytes, mywidth, myheight;
-   png_bytepp row_pointers = NULL;
+   png_bytepp volatile row_pointers = NULL;   /* freed after a longjmp */
    png_color_16p image_background;
    /*png_color_16 my_background;*/
    png_structp png_ptr = NULL;
    png_infop info_ptr = NULL;
    png_infop end_info = NULL;
+   double rawsize;
+   long pos, size;
 
    FILE * png_f = NULL;
 
@@ -2372,6 +2508,7 @@ static int pngread(char *filename, int p, struct imgdata *imd)
 
    if (setjmp(png_jmpbuf(png_ptr))) {
       png_destroy_read_struct(&png_ptr, &info_ptr, &end_info);
+      free(row_pointers);
       if (png_f) { fclose(png_f); png_f = NULL; }
       return Failed;
       }
@@ -2380,8 +2517,35 @@ static int pngread(char *filename, int p, struct imgdata *imd)
    png_set_sig_bytes(png_ptr, 8);
    png_read_info(png_ptr, info_ptr);
 
+   /*
+    * Compressed data grows to at most 1032 times its size.  Refuse an image
+    * that the file cannot hold before memory is spent on it.
+    */
+   rawsize = (double)png_get_rowbytes(png_ptr, info_ptr) *
+             png_get_image_height(png_ptr, info_ptr);
+   if ((pos = ftell(png_f)) >= 0 && fseek(png_f, 0L, SEEK_END) == 0) {
+      size = ftell(png_f);
+      if (fseek(png_f, pos, SEEK_SET) != 0 ||
+          (size > 0 && rawsize > 1032.0 * size)) {
+         png_destroy_read_struct(&png_ptr, &info_ptr, &end_info);
+         fclose(png_f);
+         return Failed;
+         }
+      }
+
    png_get_IHDR(png_ptr, info_ptr, &mywidth, &myheight, &bit_depth,
                 &color_type, NULL, NULL, NULL);
+
+   /*
+    * UCOLOR_RGBA asks for four bytes a pixel when the file has alpha, in
+    * a channel of its own or a tRNS chunk; otherwise it becomes UCOLOR_RGB.
+    */
+   if (imd->format == UCOLOR_RGBA) {
+      keepalpha = (color_type & PNG_COLOR_MASK_ALPHA) ||
+                  png_get_valid(png_ptr, info_ptr, PNG_INFO_tRNS);
+      if (!keepalpha)
+         imd->format = UCOLOR_RGB;
+      }
 
    imd->width  = (int) mywidth;
    imd->height = (int) myheight;
@@ -2405,12 +2569,14 @@ static int pngread(char *filename, int p, struct imgdata *imd)
          if (bit_depth < 8)
             png_set_expand_gray_1_2_4_to_8(png_ptr);
          png_set_gray_to_rgb(png_ptr);
-         png_set_strip_alpha(png_ptr);
+         if (!keepalpha)
+            png_set_strip_alpha(png_ptr);
          break;
       case PNG_COLOR_TYPE_RGB:
          break;
       case PNG_COLOR_TYPE_RGB_ALPHA:
-         png_set_strip_alpha(png_ptr);
+         if (!keepalpha)
+            png_set_strip_alpha(png_ptr);
          break;
       }
 
@@ -2426,14 +2592,14 @@ static int pngread(char *filename, int p, struct imgdata *imd)
          png_set_bgr(png_ptr);
 
    if (png_get_valid(png_ptr, info_ptr, PNG_INFO_tRNS)){
-      /* adds a full alpha channel if there is transparency information
-       * in a tRNS chunk.  for now just strip alpha off.
-       */
-      /*png_set_tRNS_to_alpha(png_ptr);*/
-      png_set_strip_alpha(png_ptr);
+      /* a tRNS chunk becomes an alpha channel, which is kept or stripped */
+      if (keepalpha)
+         png_set_tRNS_to_alpha(png_ptr);
+      else
+         png_set_strip_alpha(png_ptr);
       }
 
-   if (png_get_bKGD(png_ptr, info_ptr, &image_background))
+   if (!keepalpha && png_get_bKGD(png_ptr, info_ptr, &image_background))
         png_set_background(png_ptr, image_background,
                 PNG_BACKGROUND_GAMMA_FILE, 1, 1.0);
    /*else
@@ -2458,23 +2624,26 @@ static int pngread(char *filename, int p, struct imgdata *imd)
 
    rowbytes = png_get_rowbytes(png_ptr, info_ptr);
 
-   if ((imd->data = (unsigned char *)malloc(rowbytes*imd->height)) == NULL) {
+   /* calloc() refuses a size that does not fit in a size_t */
+   if ((imd->data = (unsigned char *)calloc(imd->height, rowbytes)) == NULL) {
       png_destroy_read_struct(&png_ptr, &info_ptr, &end_info);
+      fclose(png_f);
       return Failed;
       }
 
    if ((row_pointers=(png_bytepp)malloc(imd->height*sizeof(png_bytep))) == NULL){
       png_destroy_read_struct(&png_ptr, &info_ptr, &end_info);
+      fclose(png_f);
       return Failed;
       }
 
    /* set the individual row_pointers to point at the correct offsets */
    if (imd->is_bottom_up)
       for (i = 0;  i < imd->height;  ++i)
-         row_pointers[imd->height-1-i] = imd->data + i*rowbytes;
+         row_pointers[imd->height-1-i] = imd->data + (size_t)i*rowbytes;
    else
       for (i = 0;  i < imd->height;  ++i)
-         row_pointers[i] = imd->data + i*rowbytes;
+         row_pointers[i] = imd->data + (size_t)i*rowbytes;
 
    /* now we can go ahead and just read the whole image */
    png_read_image(png_ptr, row_pointers);
@@ -2515,6 +2684,9 @@ int readPNG(char *filename, int p, struct imgdata *imd)
    if (r == Failed){
       if (imd->paltbl) free(imd->paltbl);
       if (imd->data) free(imd->data);
+      imd->paltbl = NULL;
+      imd->data = NULL;
+      imd->width = imd->height = 0;     /* wmap() draws an image with a width */
       return Failed;
       }
 
@@ -3154,12 +3326,16 @@ int image_type(char *fname)
  */
 
 int readImage(char *filename, int p, struct imgdata *imd){
-   int itype, r = Failed;
+   int itype, r = Failed, want = imd->format;
+
+   /* only PNG files are read with alpha; the others are read as RGB */
+#define RGBONLY() (imd->format = (want == UCOLOR_RGBA) ? UCOLOR_RGB : want)
    itype = image_type(filename);
 
    switch (itype){
      case IMAGE_JPEG:
 #if HAVE_LIBJPEG
+        RGBONLY();
         r = readJPEG(filename, p, imd);
 #endif                                  /* HAVE_LIBJPEG */
         break;
@@ -3169,9 +3345,11 @@ int readImage(char *filename, int p, struct imgdata *imd){
 #endif                                  /* HAVE_LIBPNG */
         break;
      case IMAGE_GIF:
+        RGBONLY();
         r = readGIF(filename, p, imd);
         break;
      case IMAGE_BMP:
+        RGBONLY();
         r = readBMP(filename, p, imd);
         break;
      }
@@ -3184,20 +3362,24 @@ int readImage(char *filename, int p, struct imgdata *imd){
   * try brute-force...
   */
 #if HAVE_LIBJPEG
+   RGBONLY();
    if (itype != IMAGE_JPEG && readJPEG(filename, p, imd) == Succeeded)
      return Succeeded;
 #endif                                  /* HAVE_LIBPNG */
 
 #if HAVE_LIBPNG
+   imd->format = want;
    if (itype != IMAGE_PNG && readPNG(filename, p, imd) == Succeeded)
      return Succeeded;
 #endif                                  /* HAVE_LIBPNG */
 
+   RGBONLY();
    if (itype != IMAGE_GIF && readGIF(filename, p, imd) == Succeeded)
      return Succeeded;
 
    if (itype != IMAGE_BMP && readBMP(filename, p, imd) == Succeeded)
      return Succeeded;
+#undef RGBONLY
 
    return Failed;
 }
@@ -4091,7 +4273,7 @@ static void attr_errval(char *v, long n)
    memcpy(c, v, n);
    if ((p = alcstr(c, n)) != NULL) {
       StrLoc(t_errorvalue) = p;
-      StrLen(t_errorvalue) = n;
+      SetStrLen(t_errorvalue, n);
       t_have_val = 1;
       }
    free(c);
@@ -4172,14 +4354,13 @@ int wattrib(wbp w, char *s, long len, dptr answer, char * abuf, int abuflen)
                return Failed;
             }
          val[0] = '\0';
-         StrLen(d) = lenval;
+         SetStrLen(d, lenval);
          StrLoc(d) = mid;
          }
       else {
          strncpy(val, mid, lenval);
          val[lenval] = '\0';
-         StrLen(d) = strlen(val);
-         StrLoc(d) = val;
+         MakeStr(val, strlen(val), &d);
          }
 
       switch (a) {
@@ -4258,6 +4439,10 @@ int wattrib(wbp w, char *s, long len, dptr answer, char * abuf, int abuflen)
       case A_TEXMODE:
          AttemptAttr(settexmode(w, val));
          break;
+      case A_TEXFILTER:
+         if (!w->context->is_3D) return Failed;
+         AttemptAttr(settexfilter(w, val));
+         break;
       case A_NORMODE:
          AttemptAttr(setnormode(w, val));
          break;
@@ -4270,12 +4455,20 @@ int wattrib(wbp w, char *s, long len, dptr answer, char * abuf, int abuflen)
       case A_FOV:
         AttemptAttr(setfov(w, val));
         break;
+      case A_RESOLUTION:
+        if (!w->context->is_3D || setresolution(w, val) != Succeeded)
+           return Failed;
+        break;
+      case A_OVERLAY:
+        if (!w->context->is_3D) return Failed;
+        AttemptAttr(setoverlay(w, val));
+        break;
       case A_PICK:
          AttemptAttr(setselectionmode(w, val));
          break;
       case A_BUFFERMODE: {
-        if (!strcmp(val,"on")) wc->buffermode=BUFFERED3D;
-        else wc->buffermode = IMMEDIATE3D;
+        if (!strcmp(val,"on")) w->window->buffermode=BUFFERED3D;
+        else w->window->buffermode = IMMEDIATE3D;
         break;
         }
 #endif                                  /* Graphics3D */
@@ -4482,6 +4675,14 @@ int wattrib(wbp w, char *s, long len, dptr answer, char * abuf, int abuflen)
          AttemptAttr(setlinestyle(w, val));
          break;
          }
+#ifdef Graphics3D
+      case A_LAYER: {
+         if (!w->context->is_3D || !cnv:C_integer(d, tmp) ||
+             setlayer(w, tmp) != Succeeded)
+            return Failed;
+         break;
+         }
+#endif                                  /* Graphics3D */
       case A_LINEWIDTH: {
          if (!cnv:C_integer(d, tmp))
             return Failed;
@@ -4690,58 +4891,63 @@ int wattrib(wbp w, char *s, long len, dptr answer, char * abuf, int abuflen)
          MakeInt(wc->dim, answer);
          break;
       case A_FOV:
-         sprintf(abuf, "%g", wc->fov);
+         sprintf(abuf, "%g", w->window->fov);
+         MakeStr(abuf, strlen(abuf), answer);
+         break;
+      case A_RESOLUTION:
+         sprintf(abuf, "%g", w->window->resolution > 0.0 ?
+                 w->window->resolution : 1.0);
          MakeStr(abuf, strlen(abuf), answer);
          break;
       case A_EYE:
          sprintf(abuf,"%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f",
-                 wc->eyeposx, wc->eyeposy, wc->eyeposz, wc->eyedirx,
-                 wc->eyediry, wc->eyedirz, wc->eyeupx, wc->eyeupy, wc->eyeupz);
+                 w->window->eyeposx, w->window->eyeposy, w->window->eyeposz, w->window->eyedirx,
+                 w->window->eyediry, w->window->eyedirz, w->window->eyeupx, w->window->eyeupy, w->window->eyeupz);
          MakeStr(abuf, strlen(abuf), answer);
          break;
       case A_EYEPOS:
-          sprintf(abuf,"%.2f,%.2f,%.2f", wc->eyeposx, wc->eyeposy, wc->eyeposz);
+          sprintf(abuf,"%.2f,%.2f,%.2f", w->window->eyeposx, w->window->eyeposy, w->window->eyeposz);
          MakeStr(abuf, strlen(abuf), answer);
          break;
       case A_EYEUP:
-         sprintf(abuf, "%.2f,%.2f,%.2f", wc->eyeupx, wc->eyeupy, wc->eyeupz);
+         sprintf(abuf, "%.2f,%.2f,%.2f", w->window->eyeupx, w->window->eyeupy, w->window->eyeupz);
         MakeStr(abuf, strlen(abuf), answer);
         break;
       case A_EYEDIR:
-        sprintf(abuf, "%.2f,%.2f,%.2f", wc->eyedirx, wc->eyediry, wc->eyedirz);
+        sprintf(abuf, "%.2f,%.2f,%.2f", w->window->eyedirx, w->window->eyediry, w->window->eyedirz);
         MakeStr(abuf, strlen(abuf), answer);
         break;
       case A_LIGHT:
       case A_LIGHT0:
-         getlight(w, 0, abuf);
+         getlight(w, 0, abuf, abuflen);
          MakeStr(abuf, strlen(abuf), answer);
          break;
       case A_LIGHT1:
-        getlight(w, 1, abuf);
+        getlight(w, 1, abuf, abuflen);
         MakeStr(abuf, strlen(abuf), answer);
         break;
       case A_LIGHT2:
-        getlight(w, 2, abuf);
+        getlight(w, 2, abuf, abuflen);
         MakeStr(abuf, strlen(abuf), answer);
         break;
       case A_LIGHT3:
-        getlight(w, 3, abuf);
+        getlight(w, 3, abuf, abuflen);
         MakeStr(abuf, strlen(abuf), answer);
         break;
       case A_LIGHT4:
-        getlight(w, 4, abuf);
+        getlight(w, 4, abuf, abuflen);
         MakeStr(abuf, strlen(abuf), answer);
         break;
       case A_LIGHT5:
-        getlight(w, 5, abuf);
+        getlight(w, 5, abuf, abuflen);
         MakeStr(abuf, strlen(abuf), answer);
         break;
       case A_LIGHT6:
-        getlight(w, 6, abuf);
+        getlight(w, 6, abuf, abuflen);
         MakeStr(abuf, strlen(abuf), answer);
         break;
       case A_LIGHT7:
-        getlight(w, 7, abuf);
+        getlight(w, 7, abuf, abuflen);
         MakeStr(abuf, strlen(abuf), answer);
         break;
       case A_MESHMODE:
@@ -4755,6 +4961,11 @@ int wattrib(wbp w, char *s, long len, dptr answer, char * abuf, int abuflen)
         break;
       case A_TEXMODE:
         gettexmode( w, abuf, answer );
+        break;
+      case A_TEXFILTER:
+        if (!wc->is_3D) return Failed;
+        strcpy(abuf, wc->texlinear ? "linear" : "nearest");
+        MakeStr(abuf, strlen(abuf), answer);
         break;
       case A_NORMODE:
          if (!wc->normode){
@@ -4775,8 +4986,10 @@ int wattrib(wbp w, char *s, long len, dptr answer, char * abuf, int abuflen)
          if (wc->autogen)
             MakeStr(abuf, 4, answer);
          else {
-            gettexcoords(w, abuf);
-            MakeStr(strdup(abuf), strlen(abuf), answer);
+            char *s = gettexcoords(w);
+            if (s == NULL)
+               return Failed;
+            MakeStr(s, strlen(s), answer);
             }
          break;
       case A_SLICES:
@@ -4784,6 +4997,15 @@ int wattrib(wbp w, char *s, long len, dptr answer, char * abuf, int abuflen)
         break;
       case A_RINGS:
         MakeInt(wc->rings, answer);
+        break;
+      case A_OVERLAY:
+        if (!wc->is_3D) return Failed;
+        strcpy(abuf, wc->overlay ? "on" : "off");
+        MakeStr(abuf, strlen(abuf), answer);
+        break;
+      case A_LAYER:
+        if (!wc->is_3D) return Failed;
+        MakeInt(wc->layer, answer);
         break;
       case A_RGBMODE:
          switch (wc->rgbmode) {
@@ -4795,7 +5017,7 @@ int wattrib(wbp w, char *s, long len, dptr answer, char * abuf, int abuflen)
          MakeStr(abuf, strlen(abuf), answer);
          break;
       case A_PICK: {
-         sprintf(abuf,"%s",((w->context->selectionenabled==1)?"on":"off"));
+         sprintf(abuf,"%s",((w->window->selectionenabled==1)?"on":"off"));
          MakeStr(abuf, strlen(abuf), answer);
          break;
          }
@@ -4827,7 +5049,7 @@ int wattrib(wbp w, char *s, long len, dptr answer, char * abuf, int abuflen)
          break;
          }
       case A_BUFFERMODE: {
-         sprintf(abuf,"%s",((w->context->buffermode==BUFFERED3D)?"on":"off"));
+         sprintf(abuf,"%s",((w->window->buffermode==BUFFERED3D)?"on":"off"));
          MakeStr(abuf, strlen(abuf), answer);
          break;
          }
@@ -4844,17 +5066,27 @@ int wattrib(wbp w, char *s, long len, dptr answer, char * abuf, int abuflen)
          MakeStr(abuf, strlen(abuf), answer);
          break;
       case A_ASCENT:
-         MakeInt(ASCENT(w), answer);
-         break;
       case A_DESCENT:
-         MakeInt(DESCENT(w), answer);
-         break;
       case A_FHEIGHT:
-         MakeInt(FHEIGHT(w), answer);
-         break;
       case A_FWIDTH:
-         MakeInt(FWIDTH(w), answer);
+      case A_LEADING: {
+         int n;
+#ifdef Graphics3D
+         if (wc->is_3D && wc->overlay) {
+            double width, ascent, descent;
+            if (overtext(w, "M", &width, &ascent, &descent) != Succeeded)
+               return Failed;
+            n = (a == A_ASCENT) ? ascent : (a == A_DESCENT) ? descent :
+                (a == A_FWIDTH) ? ceil(width) : ascent + descent;
+            }
+         else
+#endif                                  /* Graphics3D */
+         n = (a == A_ASCENT) ? ASCENT(w) : (a == A_DESCENT) ? DESCENT(w) :
+             (a == A_FWIDTH) ? FWIDTH(w) : (a == A_LEADING) ? LEADING(w) :
+             FHEIGHT(w);
+         MakeInt(n, answer);
          break;
+         }
       case A_INPUTMASK: {
          char *s = abuf;
          int mask = w->window->inputmask;
@@ -4864,6 +5096,8 @@ int wattrib(wbp w, char *s, long len, dptr answer, char * abuf, int abuflen)
             *s++ = 'k';
          if (mask & WindowClosureMask)
             *s++ = 'c';
+         if (mask & WindowFocusMask)
+            *s++ = 'f';
          *s = 0;
          MakeStr(abuf, strlen(abuf), answer);
          break;
@@ -4994,7 +5228,6 @@ int wattrib(wbp w, char *s, long len, dptr answer, char * abuf, int abuflen)
       case A_Y:  MakeInt(ws->y - wc->dy, answer); break;
       case A_DX: MakeInt(wc->dx, answer); break;
       case A_DY: MakeInt(wc->dy, answer); break;
-      case A_LEADING: MakeInt(LEADING(w), answer); break;
       case A_POINTERX: {
          XPoint xp;
          query_pointer(w, &xp);
@@ -5503,6 +5736,7 @@ stringint attribs[] = {
    {"image",            A_IMAGE},
    {"inputmask",        A_INPUTMASK},
    {"label",            A_LABEL},
+   {"layer",            A_LAYER},
    {"leading",          A_LEADING},
    {"light",            A_LIGHT},
    {"light0",           A_LIGHT0},
@@ -5518,6 +5752,7 @@ stringint attribs[] = {
    {"linewidth",        A_LINEWIDTH},
    {"meshmode",         A_MESHMODE},
    {"normode",          A_NORMODE},
+   {"overlay",          A_OVERLAY},
    {"pattern",          A_PATTERN},
    {"pick",             A_PICK},
    {"pointer",          A_POINTER},
@@ -5529,6 +5764,7 @@ stringint attribs[] = {
    {"posx",             A_POSX},
    {"posy",             A_POSY},
    {"resize",           A_RESIZE},
+   {"resolution",       A_RESOLUTION},
    {"reverse",          A_REVERSE},
    {"rgbmode",          A_RGBMODE},
    {"rings",            A_RINGS},
@@ -5538,6 +5774,7 @@ stringint attribs[] = {
    {"size",             A_SIZE},
    {"slices",           A_SLICES},
    {"texcoord",         A_TEXCOORD},
+   {"texfilter",        A_TEXFILTER},
    {"texmode",          A_TEXMODE},
    {"texture",          A_TEXTURE},
    {"titlebar",         A_TITLEBAR},
@@ -5682,9 +5919,9 @@ char child_window_generic(wbp w, wbp wp, int child_window)
    wcp wc;
    struct wbind_list *curr;
    wdp wd = wp->window->display;
-   int is_3d;
-
-   is_3d = (child_window==CHILD_WIN3D)? 1 : 0;
+#ifdef Graphics3D
+   int is_3d = (child_window==CHILD_WIN3D)? 1 : 0;
+#endif                                  /* Graphics3D */
 
    /*
     * allocate a window state, and a context
@@ -5723,7 +5960,7 @@ char child_window_generic(wbp w, wbp wp, int child_window)
 #ifdef Graphics3D
    ws->is_3D = wc->is_3D = is_3d;
    if (is_3d){
-      if (init_3dcontext(wc) == Failed)
+      if (init_3dcontext(w) == Failed)
                return 0;
       }
    if (child_window >= CHILD_WINTEXTURE ){
@@ -5736,7 +5973,7 @@ char child_window_generic(wbp w, wbp wp, int child_window)
       ws->x = 0;
       ws->type = TEXTURE_WSTATE;
       wc->is_3D = 0;
-      wc->buffermode = 1;
+      w->window->buffermode = 1;
       }
    else
 #endif                                  /* Graphics3D */

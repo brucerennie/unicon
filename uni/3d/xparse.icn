@@ -180,7 +180,8 @@ method BlockID(id)
       DEBUGW("Error, no block read !")
       return "Error"
       }
-   if member(X_TemplateID, id ) then{
+   # template names are matched without regard to case (TextureFileName)
+   if id := \X_TemplateID[map(id)] then{
       skip_whitespace()   # eats the whitespace after the block label.
       return id
       }
@@ -409,7 +410,7 @@ method find_texture(tex_fname)
   # And better to remember the current dir in case the user changes it
   xpath := chdir() || PS
   if stat(xpath || texfnamebase) then
-    return xpath || tex_fname
+    return xpath || texfnamebase
 
   # try the textures path set by the user
   if stat(texture_path || texfnamebase) then
@@ -478,10 +479,6 @@ method parseMaterial(to_table)
 
             newMaterial.textureFileName := tex_fname
             jump_after("}")
-
-            # probably should get rid of this. not usefull anymore
-            if newMaterial.textureFileName[1]=="." then
-               newMaterial.textureFileName := newMaterial.textureFileName[5:0]
             }
          default: avoidTemplate()
          } #case
@@ -727,13 +724,16 @@ method MapMeshToBones(currentBone)
 end
 
 initially()
+   local id
    blockTable := table()
    tempBoneTable := &null
-   X_TemplateID := set( "template" , "FrameTransformMatrix", "Frame",
-          "XSkinMeshHeader", "MeshTextureCoords", "MeshMaterialList",
-          "MeshNormals","Mesh", "Material", "SkinWeights", "TextureFilename",
-          "AnimationSet", "AnimationKey", "Animation", "Header"
-          )
+   X_TemplateID := table()
+   every id := "template" | "FrameTransformMatrix" | "Frame" |
+          "XSkinMeshHeader" | "MeshTextureCoords" | "MeshMaterialList" |
+          "MeshNormals" | "Mesh" | "Material" | "SkinWeights" |
+          "TextureFilename" | "AnimationSet" | "AnimationKey" | "Animation" |
+          "Header" do
+      X_TemplateID[map(id)] := id
 end
 
 ###################################################################################
@@ -783,11 +783,15 @@ procedure parseFace()
    return face
 end
 
+#
+# .x texture coordinates count v from the top of the image; Texcoord()
+# counts it from the bottom.
+#
 procedure parseTextureCoords()
    local uv
    uv := TextureVector2()
    ( uv.u := parse_real(), semicolon() &
-     uv.v := parse_real(), semicolon()
+     uv.v := 1.0 - parse_real(), semicolon()
    ) | stop("bad texture coordinate " )
    return uv
 end

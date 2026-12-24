@@ -112,9 +112,9 @@
              * then we can access it via our reference to &pos, rather than
              * needing to lookup the curtstate to find the former global.
              */
-            i = cvpos((long)i, StrLen(*(VarLoc(x)+1)));
+            i = cvpos((long)i, UqPosLen(*(VarLoc(x)+1)));
 #else                                   /* MultiProgram || ConcurrentCOMPILER */
-            i = cvpos((long)i, StrLen(k_subject));
+            i = cvpos((long)i, UqPosLen(k_subject));
 #endif                                  /* MultiProgram || ConcurrentCOMPILER */
 
             if (i == CvtFail)
@@ -268,7 +268,7 @@ operator{0,1+} <-> rswap(underef x -> dx, underef y -> dy)
       tended union block *bp_x, *bp_y;
       word adj1 = 0;
       word adj2 = 0;
-      tended struct descrip rng_eng, rng_spare;
+      tended struct descrip rng_eng;
       word rng_lcg_saved, rng_k_saved;
       int rng_kx, rng_ky;
       }
@@ -307,18 +307,21 @@ operator{0,1+} <-> rswap(underef x -> dx, underef y -> dy)
       /*
        * &random: see rasgn above.  At most one save is needed.  y := x
        *  comes second, so if y is &random it is assigned now and the
-       *  later assignment goes to a spare descriptor: an error then
-       *  leaves both operands as they were.
+       *  later assignment goes to the result location, which is set
+       *  after it: an error then leaves both operands as they were, and
+       *  so does x := y failing, which is found before &random changes.
        */
       rng_kx = x.dword == D_Kywdint &&
                rng_save(&x, &rng_eng, &rng_lcg_saved, &rng_k_saved);
       rng_ky = !rng_kx && y.dword == D_Kywdint &&
                rng_save(&y, &rng_eng, &rng_lcg_saved, &rng_k_saved);
       if (rng_ky) {
-         if (rng_swap_kywd(&y, &dx) < 0)
+         int rc = rng_swap_kywd(&x, dy, &y, &dx);
+         if (rc == RngSwapFail)
+            fail;
+         if (rc < 0)
             errorfail;
-         rng_spare = nulldesc;
-         y.dword = D_Var; VarLoc(y) = &rng_spare;
+         y.dword = D_Var; VarLoc(y) = &result;
          }
       }
 
@@ -360,13 +363,12 @@ operator{0,1+} <-> rswap(underef x -> dx, underef y -> dy)
       suspend x;
       /*
        * &random is put back by rng_undo(); its assignment below is
-       *  aimed at a spare descriptor so that it changes nothing.
+       *  aimed at the result location so that it changes nothing.
        */
       if (rng_kx || rng_ky) {
          rng_undo(&rng_eng, rng_lcg_saved, rng_k_saved);
-         rng_spare = nulldesc;
-         if (rng_kx) { x.dword = D_Var; VarLoc(x) = &rng_spare; }
-         else        { y.dword = D_Var; VarLoc(y) = &rng_spare; }
+         if (rng_kx) { x.dword = D_Var; VarLoc(x) = &result; }
+         else        { y.dword = D_Var; VarLoc(y) = &result; }
          }
       }
    /*
@@ -402,7 +404,6 @@ operator{0,1} :=: swap(underef x -> dx, underef y -> dy)
       tended union block *bp_x, *bp_y;
       word adj1 = 0;
       word adj2 = 0;
-      tended struct descrip rng_spare;
       }
 
    /*
@@ -441,16 +442,18 @@ operator{0,1} :=: swap(underef x -> dx, underef y -> dy)
    inline {
       /*
        * y := x comes second.  If y is &random, it is assigned now and
-       *  the later assignment goes to a spare descriptor, so that an
-       *  error leaves both operands as they were.
+       *  the later assignment goes to the result location, which is set
+       *  after it, so that an error leaves both operands as they were.
+       *  So does x := y failing, which is found before &random changes.
        */
       if (y.dword == D_Kywdint) {
-         int rc = rng_swap_kywd(&y, &dx);
+         int rc = rng_swap_kywd(&x, dy, &y, &dx);
+         if (rc == RngSwapFail)
+            fail;
          if (rc < 0)
             errorfail;
          if (rc > 0) {
-            rng_spare = nulldesc;
-            y.dword = D_Var; VarLoc(y) = &rng_spare;
+            y.dword = D_Var; VarLoc(y) = &result;
             }
          }
       }
@@ -623,8 +626,7 @@ int subs_asgn(dptr dest, const dptr src)
     */
    len = prelen + StrLen(srcstr) + StrLen(deststr) - poststrt;
    Protect(s = alcstr(NULL, len), return RunError);
-   StrLoc(rsltstr) = s;
-   StrLen(rsltstr) = len;
+   MakeStr(s, len, &rsltstr);
    /*
     * First, copy the portion of the substring string to the left of
     *  the substring into the string space.
@@ -649,6 +651,25 @@ int subs_asgn(dptr dest, const dptr src)
    postlen = StrLen(deststr) - poststrt;
 
    memcpy(StrLoc(rsltstr)+prelen+StrLen(srcstr), StrLoc(deststr)+poststrt, postlen);
+
+   /*
+    * Unicode: the result is tagged if deststr or srcstr is tagged.
+    *
+    * Count the assembled result, not prefix+src+suffix slices.
+    * A trap can still cut inside a multibyte character (a constructed
+    * tvsubs, or an untagged source). Scanning those slices separately
+    * (a lead byte with no continuation, or a continuation with no
+    * lead) caches a count that does not match a walk of rsltstr.
+    */
+#ifdef UniconUnicode
+   if (IsUniQual(deststr) || IsUniQual(srcstr)) {
+      word uq_ncps;
+      SetUniQual(rsltstr);
+      uq_scan((unsigned char *)StrLoc(rsltstr), StrLen(rsltstr), &uq_ncps);
+      if ((uword)uq_ncps <= CpCountMax)
+         SetCpCount(rsltstr, uq_ncps);
+      }
+#endif                                  /* UniconUnicode */
 
    /*
     * Perform the assignment and update the trapped variable.

@@ -175,17 +175,29 @@
    Feature(1, "_XPM", "XPM images")
 #endif                  /* SDLGraphics || XWindows && HAVE_LIBXPM */
 
+#if defined(Graphics3D) && HAVE_LIBGL && HAVE_LIBFREETYPE && HAVE_LIBHARFBUZZ
+   Feature(1, "_SHAPED_TEXT", "shaped 3D text")
+#endif                  /* HAVE_LIBHARFBUZZ */
+
 #ifdef ISQL
    Feature(1, "_SQL", "SQL via ODBC")
 #endif                  /* ISQL */
 
-#ifdef Audio
+#ifdef UAudio
    Feature(1, "_AUDIO", "Audio")
-#endif                  /* Audio */
+#endif                  /* UAudio */
+
+#ifdef OpusAudio
+   Feature(1, "_OPUS", "Opus audio")
+#endif                  /* OpusAudio */
 
 #ifdef HAVE_LIBSSL
    Feature(1, "_SSL", "secure sockets layer encryption")
 #endif                  /* HAVE_LIBSSL */
+
+#ifdef UniconUnicode
+   Feature(1, "_UNICODE", "Unicode")
+#endif                  /* UniconUnicode */
 
 #ifdef HAVE_LIBSSH
    Feature(1, "_SSH", "secure shell")

@@ -27,12 +27,12 @@ Source0: %{tarball}
 %if %{with_graphics}
 %if 0%{?suse_version}
 BuildRequires: libjpeg8-devel, libpng16-devel, libX11-devel
-BuildRequires: Mesa-libGL-devel, glu-devel
-BuildRequires: libXft-devel, libXpm-devel, freetype2-devel
+BuildRequires: Mesa-libGL-devel
+BuildRequires: libXft-devel, libXpm-devel, freetype2-devel, harfbuzz-devel
 %else
 BuildRequires: libjpeg-turbo-devel, libpng-devel, libX11-devel
-BuildRequires: mesa-libGL-devel, mesa-libGLU-devel
-BuildRequires: libXft-devel, libXpm-devel, freetype-devel
+BuildRequires: mesa-libGL-devel
+BuildRequires: libXft-devel, libXpm-devel, freetype-devel, harfbuzz-devel
 %endif
 %endif
 %if 0%{?suse_version}
@@ -41,11 +41,14 @@ BuildRequires: libopenssl-3-devel, libssh-devel, unixODBC-devel
 BuildRequires: openssl-devel, libssh-devel, unixODBC-devel
 %endif
 BuildRequires: libffi-devel
-# OpenAL, freealut, ogg, and vorbis are not in RHEL/Rocky. Runtime dependencies
-# for libraries that were actually linked come from the automatic soname
-# generator, so a Rocky build does not require OpenAL. openSUSE has them.
-%if 0%{?fedora} || 0%{?suse_version}
-BuildRequires: openal-soft-devel, freealut-devel, libogg-devel, libvorbis-devel
+# Sound. RHEL and Rocky have some of the devel packages in CRB, and the
+# libraries in AppStream. Runtime dependencies for libraries that were
+# actually linked come from the automatic soname generator.
+BuildRequires: openal-soft-devel, libogg-devel, libvorbis-devel
+%if 0%{?suse_version}
+BuildRequires: libopus-devel
+%else
+BuildRequires: opus-devel
 %endif
 
 
@@ -115,13 +118,13 @@ Summary: Unicon virtual machine
 %if 0%{?suse_version}
 Requires: libopenssl3, unixODBC
 Requires: libjpeg8, libpng16-16, libX11-6
-Requires: Mesa-libGL1, libGLU1
-Requires: libXft2, libXpm4, libfreetype6
+Requires: Mesa-libGL1
+Requires: libXft2, libXpm4, libfreetype6, libharfbuzz0
 %else
 Requires: openssl, unixODBC
 Requires: libjpeg-turbo, libpng, libX11
-Requires: mesa-libGL, mesa-libGLU
-Requires: libXft, libXpm, freetype
+Requires: mesa-libGL
+Requires: libXft, libXpm, freetype, harfbuzz
 %endif
 Provides: unicon-vm
 Conflicts: unicon-runtime-nographics
@@ -170,13 +173,32 @@ patched binaries.
 %package compiler
 Summary: Unicon compiler
 Requires: (unicon-runtime-nographics or unicon-runtime)
-%if %{with_graphics}
-# iconc includes <X11/xpm.h> and links -lXpm. The runtime package
-# supplies the shared library, not the header or the linker name.
-Requires: libXpm-devel
+Requires: unicon-ipl
+# Every program that iconc compiles links with the libraries of the
+# run-time system. The runtime package supplies the shared libraries, not
+# their headers and linker names.
+Requires: gcc, libffi-devel
+%if 0%{?suse_version}
+Requires: libopenssl-3-devel, libssh-devel, unixODBC-devel
+Requires: libjpeg8-devel, libpng16-devel, libX11-devel
+Requires: Mesa-libGL-devel
+Requires: libXft-devel, libXpm-devel, freetype2-devel, harfbuzz-devel
+Requires: openal-soft-devel, libogg-devel, libvorbis-devel, libopus-devel
+%else
+Requires: openssl-devel
+Requires: libjpeg-turbo-devel, libpng-devel, libX11-devel
+Requires: mesa-libGL-devel
+Requires: libXft-devel, libXpm-devel, freetype-devel, harfbuzz-devel
+%if 0%{?rhel}
+# Some of these are in CRB, which ships disabled. Unicon installs without
+# it, and iconc needs it.
+Recommends: libssh-devel, unixODBC-devel
+Recommends: openal-soft-devel, libogg-devel, libvorbis-devel, opus-devel
+%else
+Requires: libssh-devel, unixODBC-devel
+Requires: openal-soft-devel, libogg-devel, libvorbis-devel, opus-devel
 %endif
-# Compiled programs link -lffi.
-Requires: libffi-devel
+%endif
 Obsoletes: unicon < 13.3~prerelease-1
 
 %description compiler

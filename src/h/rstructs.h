@@ -31,6 +31,57 @@ struct descrip {                /* descriptor */
       } vword;
    };
 
+#ifdef UniconUnicode
+/*
+ * Concat count helpers. They need a complete struct descrip, which
+ * rmacros.h does not have yet (rt.h includes rmacros.h first).
+ */
+static inline int uq_known_cps(struct descrip *d, word *out)
+   {
+   /*
+    * An untagged string is not always ASCII: char() bytes and reads
+    * without "i" can hold UTF-8, which the joined, tagged result then
+    * counts by codepoint. So only a cached count on a tagged side is
+    * known; an untagged side counts as unknown and is walked if short.
+    */
+   if (IsUniQual(*d) && CpCount(*d) != CpCountSentinel) {
+      *out = CpCount(*d);
+      return 1;
+      }
+   return 0;
+   }
+
+static inline void uq_concat_propagate(struct descrip *x, struct descrip *y,
+                                       struct descrip *result)
+   {
+   word xcnt = 0, ycnt = 0;
+   int xok, yok;
+   if (!IsUniQual(*x) && !IsUniQual(*y))
+      return;
+   SetUniQual(*result);
+   /*
+    * If y starts with a continuation byte, it may complete a sequence
+    * cut short at the end of x, so the two counts do not add up.
+    * Leave the result uncounted; the next use walks it.
+    */
+   if (StrLen(*x) > 0 && StrLen(*y) > 0 &&
+       (*(unsigned char *)StrLoc(*y) & 0xC0) == 0x80)
+      return;
+   xok = uq_known_cps(x, &xcnt);
+   yok = uq_known_cps(y, &ycnt);
+   if (!xok && StrLen(*x) <= UqConcatScanMax) {
+      uq_scan((unsigned char *)StrLoc(*x), StrLen(*x), &xcnt);
+      xok = 1;
+      }
+   if (!yok && StrLen(*y) <= UqConcatScanMax) {
+      uq_scan((unsigned char *)StrLoc(*y), StrLen(*y), &ycnt);
+      yok = 1;
+      }
+   if (xok && yok && (uword)(xcnt + ycnt) <= CpCountMax)
+      SetCpCount(*result, xcnt + ycnt);
+   }
+#endif                                  /* UniconUnicode */
+
 struct sdescrip {
    word length;                 /*   length of string */
    char *string;                /*   pointer to string */
@@ -68,52 +119,25 @@ struct b_real {                 /* real block */
    };
 #endif                                  /* DescriptorDouble */
 
+#ifdef UniconUnicode
+struct b_csrange {              /* inclusive codepoint range, >= 256 */
+   unsigned int from, to;
+   };
+#endif                                  /* UniconUnicode */
+
 struct b_cset {                 /* cset block */
    word title;                  /*   T_Cset */
+#ifdef UniconUnicode
+   word blksize;                /*   size of block (variable) */
+#endif                                  /* UniconUnicode */
    word size;                   /*   size of cset */
    unsigned int bits[CsetSize];         /*   array of bits */
+#ifdef UniconUnicode
+   unsigned int tag;            /*   Cs_Uni: members are codepoints */
+   unsigned int nranges;        /*   entries used in range[] */
+   struct b_csrange range[1];   /*   sorted, disjoint, non-adjacent */
+#endif                                  /* UniconUnicode */
    };
-
-#ifdef Unicode
- /*
-  * Unicode string block
-  */
-struct b_unistr {
-   word title;                       /* T_UniStr */
-   word size;                        /* size in unicode character units, returned by *s */
-   word lcidx_used;                  /* cache: last unicode character index used  */
-   word lbidx_used;                  /* cache: last byte index used */
-   char bsize;                       /* The number of characters in each cbindex block below,
-                                      * k=1, 2,...,32
-                                      */
-   char encoding;                    /* In case we go beyound UTF-8, for now this field will
-                                      * always be set to 1. 0 represents "pure" ASCII
-                                      */
-   /* char ielemsize; */             /* index element size, maybe inferrable from size */
-   char reserved[6];                 /* explicit alighnment to 8-byte */
-   union cbindex {                   /* mapping of characters to their byte indicies in sd below */
-   char c[16];                       /* for short strings, this in-place table will be used */
-   struct sdescrip sdb               /* if size>16, allocate indexes in string region */
-   } u;
-
-   /*
-    * The actual string data is stored as a conventional string
-    */
-   struct sdescrip sd;
- };
-
- /*
-  * Unicode cset block
-  */
-struct b_unicset {
-   word title;
-   word size;
-   char neg;                         /* is this a negation set */
-   char reserved[7];                 /* explicit alighnment to 8-byte */
-   union block *cset;
-   union block *set;
-   };
-#endif                          /* Unicode */
 
 #if HAVE_LIBSSH
 /*
@@ -176,6 +200,8 @@ struct SSHfile {
                                  * holds this SSHfile until its own close */
    word bytesread;              /* stdout/SFTP bytes delivered to Unicon */
    word byteswritten;           /* bytes sent on the channel/SFTP file */
+   char *rbuf;                  /* SFTP file: data read ahead, or NULL */
+   int rpos, rlen;              /* next byte in rbuf, and bytes held there */
    int pty_cols, pty_rows;      /* this channel's PTY size; 0 without one */
    int shell;                   /* channel runs a login shell, not cmd= */
    };
@@ -728,6 +754,14 @@ struct threadstate {
    struct descrip Maps3;
    char Maptab[256];
 
+#ifdef UniconUnicode
+   /* used in fstr.r, uq_seek_pos() */
+   struct descrip Uqpos_str;
+   word Uqpos_n;
+   word Uqpos_cp;
+   word Uqpos_b;
+#endif                                  /* UniconUnicode */
+
    /* used in rposix.r */
 
 #ifdef PosixFns
@@ -784,6 +818,16 @@ struct threadstate {
 #ifdef PosixFns
    struct descrip AmperErrno;  /* TLS */
 #endif                                  /* PosixFns */
+
+#ifdef Messaging
+   /*
+    * The messaging call that the thread makes now; see Mexcept().
+    */
+   void *M_exceptbuf;           /* jmp_buf that an exception goes to */
+   int M_error;                 /* what stopped the call, or 0 */
+   int M_connerrno;             /* errno of a failed connect, or 0 */
+   int M_waiting;               /* non-zero while libtp may block */
+#endif                                  /* Messaging */
 
   word Line_num,   /* line number for current execution point */
     Column, Lastline, Lastcol; /*TLS*/
@@ -883,7 +927,7 @@ struct progstate {
    AtomicInt Trap_pending[41];  /* signal caught, handler not yet run */
    int Trap_running[41];        /* handler running; under MTX_HANDLERS */
    /*int Inited; not used anymore */
-   int signal;
+   AtomicInt signal;
    /*
     * ATTN_SIGNAL when signal is waiting to be reported, ATTN_INTERP when
     * the running interpreter should switch to interp_1, ATTN_TRAP when a
@@ -1015,6 +1059,9 @@ struct progstate {
    void (*Deref)(dptr,dptr);
    struct b_bignum * (*Alcbignum)(word);
    struct b_cset * (*Alccset)();
+#ifdef UniconUnicode
+   struct b_cset * (*Alccset_n)(word);
+#endif                                  /* UniconUnicode */
    struct b_file * (*Alcfile)(FILE*,int,dptr);
    union block * (*Alchash)(int);
    struct b_slots * (*Alcsegment)(word);
@@ -1180,6 +1227,9 @@ struct b_coexpr {               /* co-expression stack block */
 
    int tmplevel;
    int have_thread;
+#ifdef Graphics3D
+   void *glbaton[4];    /* an OpenGL context handed to this thread */
+#endif                                  /* Graphics3D */
 #ifdef Concurrent
    struct threadstate *tstate;
    int isProghead;
@@ -1263,6 +1313,5 @@ struct ptstruct {
 #endif                                  /* WIN32 */
 
    char slave_filename[256];/* pty slave filename associated with master pty */
-   char slave_command[256]; /* name of executable associated with slave */
 };
 #endif                                  /* PseudoPty */
