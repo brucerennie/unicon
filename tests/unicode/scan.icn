@@ -1,0 +1,23 @@
+# move/tab/pos treat &pos as a codepoint index on a tagged subject,
+# and what move and tab return counts characters.
+
+procedure main()
+   &subject := "café naïve"
+   &pos := 1
+   write(move(4))
+   &pos := 1
+   write(tab(5))
+   &pos := 1
+   write(pos(1))
+   move(4)
+   write(pos(5))
+   &pos := 1
+   write(*move(4), " ", *tab(0), " ", *move(-6), " ", *tab(2))
+   # a position in characters, checked before &random changes
+   "café →" ? {
+      &random := 8
+      write((&pos :=: &random) | "no swap", " ", &pos, " ", &random)
+      &random := 7
+      write((&pos :=: &random) | "no swap", " ", &pos, " ", &random)
+      }
+end

@@ -23,9 +23,11 @@ extern int *OpTab;
 /*
  * Prototypes for static functions.
  */
+#if E_Prem || E_Erem
 static struct ef_marker *vanq_bound (struct ef_marker *efp_v,
                                       struct gf_marker *gfp_v);
 static void vanq_proc (struct ef_marker *efp_v, struct gf_marker *gfp_v);
+#endif                                  /* E_Prem || E_Erem */
 
 /*
  * The following code is operating-system dependent [@interp.01]. Declarations.
@@ -121,10 +123,16 @@ struct init_site {
    word *after;                         /* just past the init's operand */
    struct threadstate *owner;           /* thread running the body */
    struct pf_marker *frame;             /* its procedure frame */
+#ifdef UniconLibrary
+   int serial;                          /* init_serial when it started */
+#endif                                  /* UniconLibrary */
    struct init_site *next;
    };
 static struct init_site *init_sites;    /* protected by MTX_INITIAL */
 static AtomicInt init_running;          /* how many; read without the lock */
+#ifdef UniconLibrary
+static AtomicInt init_serial;           /* clauses started; see init_mark() */
+#endif                                  /* UniconLibrary */
 static pthread_cond_t init_done_cv = PTHREAD_COND_INITIALIZER;
 
 /*
@@ -635,6 +643,28 @@ if ((signal = ((int (*)(dptr))*(optab[lastop]))(rargp), ripc = IPC_MEM, signal) 
 deliberate syntax error
 #endif
 
+#ifdef UniconUnicode
+/*
+ * uq_lit_count - a tagged string literal has no codepoint count yet;
+ *  count it once and write the count into its length word *lenp, so
+ *  every later push of the literal (Op_Astr) carries it and *s, s[i]
+ *  and the functions that read the count do not walk the string. Op_Str
+ *  calls it on the literal's first execution, before the rewrite to
+ *  Op_Astr publishes the word.
+ */
+static void uq_lit_count(word *lenp, unsigned char *s)
+   {
+   word uq_ncps;
+
+   if (CpCountMax > 0 && (*lenp & F_UniQual) && (*lenp & CpCountMask) == 0) {
+      uq_scan(s, *lenp & ByteLenMask, &uq_ncps);
+      if (uq_ncps > 0 && (uword)uq_ncps <= CpCountMax)
+         *lenp = (word)(((uword)*lenp & ~CpCountMask) |
+            (((uword)uq_ncps << CpCountShift) & CpCountMask));
+      }
+   }
+#endif                                  /* UniconUnicode */
+
 /*
  * What the threads build does rarely is kept out of interp(): the first
  * run of an opcode that rewrites itself, initial clauses, and answering
@@ -795,6 +825,9 @@ static void rel_to_abs(inst at, int op)
          else
 #endif                                  /* MultiProgram */
             opnd = (word)strcons + GetWord;
+#ifdef UniconUnicode
+         uq_lit_count(&ripc.opnd[-2], (unsigned char *)opnd);
+#endif                                  /* UniconUnicode */
          PutInstr(aop, opnd, 2);
          break;
 
@@ -863,6 +896,9 @@ static word *init_enter(inst at, struct threadstate *curtstate,
    site->after = after;
    site->owner = curtstate;
    site->frame = frame;
+#ifdef UniconLibrary
+   site->serial = ++init_serial;
+#endif                                  /* UniconLibrary */
    site->next = init_sites;
    init_sites = site;
    init_running++;
@@ -879,6 +915,49 @@ static void init_leave(struct threadstate *owner, struct pf_marker *frame)
    init_finish(owner, frame);
    MUTEX_UNLOCKID_ALWAYS(MTX_INITIAL);
 }
+
+#ifdef UniconLibrary
+/*
+ * init_mark - a mark for init_abandon(): the clauses that the calling
+ *  thread starts from now on are later than it.
+ */
+int init_mark(void)
+{
+   return ATOMIC_LOAD(init_serial);
+}
+
+/*
+ * init_abandon - an error or exit() took the thread owner back to the
+ *  boundary of a library call, which took mark when it began.  The
+ *  clauses the thread started since then and did not finish are owned
+ *  by procedure frames that are gone, or that belong to a co-expression
+ *  the call left where it stopped.  Finish them as a return out of the
+ *  body does: the clause is done, and the threads waiting for it go on.
+ *  A clause the thread started before mark is owned by a frame below
+ *  the boundary, which is still running it.
+ */
+void init_abandon(struct threadstate *owner, int mark)
+{
+   struct init_site **isp, *site;
+
+   if (!ATOMIC_LOAD(init_running))
+      return;
+   MUTEX_LOCKID_CONTROLLED_ALWAYS(MTX_INITIAL);
+   isp = &init_sites;
+   while ((site = *isp) != NULL) {
+      if (site->owner == owner && site->serial - mark > 0) {
+         init_rewrite(site->after);
+         *isp = site->next;
+         free(site);
+         init_running--;
+         pthread_cond_broadcast(&init_done_cv);
+         }
+      else
+         isp = &site->next;
+      }
+   MUTEX_UNLOCKID_ALWAYS(MTX_INITIAL);
+}
+#endif                                  /* UniconLibrary */
 
 /*
  * Another thread wants a collection (or the like): wait it out.
@@ -1095,16 +1174,43 @@ static void answer_call(void)
 #enddef                                 /* Step_Array */
 #endif                                  /* Arrays */
 
+#ifdef UniconUnicode
+/*
+ * On a tagged string, ap[2] is the byte offset of the next character,
+ *  and a multi-byte character is pointed into, tagged with count 1 as
+ *  s[i] gives it.
+ */
+#begdef Step_Str(ap, fail)
+   {
+   word r_i = IntVal(ap[2]), r_w = 1;
+   if (r_i >= StrLen(ap[1]))
+      fail;
+   if (IsUniQual(ap[1]))
+      r_w = uq_char_width((unsigned char *)StrLoc(ap[1]) + r_i,
+                          StrLen(ap[1]) - r_i);
+   IntVal(ap[2]) = r_i + r_w;
+   SetStrLen(ap[0], r_w);
+   if (r_w == 1)
+      StrLoc(ap[0]) = (char *)&allchars[FromAscii(StrLoc(ap[1])[r_i]) & 0xFF];
+   else {
+      StrLoc(ap[0]) = StrLoc(ap[1]) + r_i;
+      SetUniQual(ap[0]);
+      SetCpCount(ap[0], 1);
+      }
+   }
+#enddef                                 /* Step_Str */
+#else                                   /* UniconUnicode */
 #begdef Step_Str(ap, fail)
    {
    word r_i = IntVal(ap[2]);
    if (r_i >= StrLen(ap[1]))
       fail;
    IntVal(ap[2]) = r_i + 1;
-   StrLen(ap[0]) = 1;
+   SetStrLen(ap[0], 1);
    StrLoc(ap[0]) = (char *)&allchars[FromAscii(StrLoc(ap[1])[r_i]) & 0xFF];
    }
 #enddef                                 /* Step_Str */
+#endif                                  /* UniconUnicode */
 
 #begdef Step_Subs(ap, fail)
    {
@@ -1118,11 +1224,30 @@ static void answer_call(void)
       err_msg(103, &r_d);
       fail;
       }
+   IntVal(ap[2]) = r_i;
+#ifdef UniconUnicode
+   /*
+    * ap[2] counts characters.  The fast path starts only on an untagged
+    *  string, where characters are bytes; a tagged value assigned during
+    *  the iteration is sought from its start.
+    */
+   if (IsUniQual(r_d)) {
+      word r_b = uq_seek_cp((unsigned char *)StrLoc(r_d), StrLen(r_d), r_i - 1);
+      if (r_b >= StrLen(r_d))
+         fail;
+      ExInterp_sp;
+      BlkLoc(ap[0]) = (union block *)alcsubs(
+         (word)uq_char_width((unsigned char *)StrLoc(r_d) + r_b,
+                             StrLen(r_d) - r_b), r_b + 1, &ap[1]);
+      }
+   else
+#endif                                  /* UniconUnicode */
+   {
    if (r_i > StrLen(r_d))
       fail;
-   IntVal(ap[2]) = r_i;
    ExInterp_sp;
    BlkLoc(ap[0]) = (union block *)alcsubs((word)1, r_i, &ap[1]);
+   }
    if (BlkLoc(ap[0]) == NULL) {
       err_msg(307, NULL);
       fail;
@@ -1344,16 +1469,17 @@ int interp_x(int fsig,dptr cargp)
           * Report E_Signal to the parent, with the signal name.
           */
          if (pending & ATTN_SIGNAL) {
-            if (curpstate->signal > 0) {
+            int sig = ATOMIC_LOAD(curpstate->signal);
+            if (sig > 0) {
                struct descrip val;
-               StrLoc(val) = si_i2s(signalnames, curpstate->signal);
-               StrLen(val) = strlen(StrLoc(val));
+               StrLoc(val) = si_i2s(signalnames, sig);
+               SetStrLen(val, strlen(StrLoc(val)));
                InterpEVValD(&val,E_Signal);
-               curpstate->signal = 0;
+               ATOMIC_STORE(curpstate->signal, 0);
                }
             ATOMIC_AND(curpstate->attention, ~ATTN_SIGNAL);
             /* A signal that landed after the clear still has to be seen. */
-            if (curpstate->signal > 0)
+            if (ATOMIC_LOAD(curpstate->signal) > 0)
                ATOMIC_OR(curpstate->attention, ATTN_SIGNAL);
             }
 #if e_line || e_loc
@@ -1556,7 +1682,9 @@ Deliberate Syntax Error
 
          case Op_Acset:         /* cset, absolute address */
             AbsOperandFence();
+#ifdef Concurrent
 L_acset:
+#endif                                  /*Concurrent*/
             PushVal(D_Cset);
             PushAVal(GetWord);
             InterpEVValD((dptr)(rsp-1), e_literal);
@@ -1595,7 +1723,9 @@ L_acset:
 
          case Op_Areal:         /* real, absolute address */
             AbsOperandFence();
+#ifdef Concurrent
 L_areal:
+#endif                                  /*Concurrent*/
             PushVal(D_Real);
 #ifdef DescriptorDouble
             PushVal(GetWord);
@@ -1627,6 +1757,18 @@ L_areal:
 #endif                                  /* MultiProgram */
           opnd = (word)strcons + GetWord;
 
+            /*
+             * Unicode: icont (uniquallen(), lcode.c) encodes F_UniQual
+             * into this literal's length word, so the tag needs no scan
+             * here, and an untagged (ASCII) literal costs nothing extra.
+             * A tagged literal has no codepoint count yet; uq_lit_count
+             * counts it once, on this first execution, before the
+             * rewrite to Op_Astr.
+             */
+#ifdef UniconUnicode
+            uq_lit_count(&ripc.opnd[-2], (unsigned char *)opnd);
+            *rsp = ripc.opnd[-2];
+#endif                                  /* UniconUnicode */
             PutWord(opnd);
             PushAVal(opnd);
             InterpEVValD((dptr)(rsp-1), e_literal);
@@ -1635,7 +1777,9 @@ L_areal:
 
          case Op_Astr:          /* string, absolute address */
             AbsOperandFence();
+#ifdef Concurrent
 L_astr:
+#endif                                  /*Concurrent*/
             PushVal(GetWord);
             PushAVal(GetWord);
             InterpEVValD((dptr)(rsp-1), e_literal);
@@ -1678,7 +1822,9 @@ L_astr:
 
          case Op_Aglobal:       /* global, absolute address */
             AbsOperandFence();
+#ifdef Concurrent
 L_aglobal:
+#endif                                  /*Concurrent*/
             PushVal(D_Var);
             PushAVal(GetWord);
             break;
@@ -1718,7 +1864,9 @@ L_aglobal:
 
          case Op_Astatic:       /* static, absolute address */
             AbsOperandFence();
+#ifdef Concurrent
 L_astatic:
+#endif                                  /*Concurrent*/
             PushVal(D_Var);
             PushAVal(GetWord);
             break;
@@ -1779,7 +1927,11 @@ L_astatic:
             lx = ap[1];
             if (Var(lx) && !(lx.dword & F_Typecode) && Offset(lx) == 0) {
                lx = *VarLoc(lx);
+#ifdef UniconUnicode
+               if (Qual(lx) && !IsUniQual(lx)) {
+#else                                   /* UniconUnicode */
                if (Qual(lx)) {
+#endif                                  /* UniconUnicode */
                   ap[2].dword = D_Integer;
                   IntVal(ap[2]) = 0;
                   Step_Subs(ap, goto efail_noev);
@@ -2310,10 +2462,14 @@ invokej:
 
          case Op_Amark:         /* mark with absolute fipc */
             AbsOperandFence();
+#ifdef Concurrent
 L_amark:
+#endif                                  /*Concurrent*/
             newefp = (struct ef_marker *)(rsp + 1);
             newefp->ef_failure.opnd = (word *)GetWord;
+#ifndef Concurrent
 mark:
+#endif                                  /*Concurrent*/
             newefp->ef_gfp = gfp;
             newefp->ef_efp = efp;
             newefp->ef_ilevel = ilevel;
@@ -3026,7 +3182,9 @@ EntInterp_sp;
 
          case Op_Agoto:         /* goto absolute address */
             AbsOperandFence();
+#ifdef Concurrent
 L_agoto:
+#endif                                  /*Concurrent*/
             InterpPoll();
             opnd = GetWord;
             ripc.opnd = (word *)opnd;
@@ -3631,8 +3789,7 @@ void actparent(int event)
    struct progstate *parent = curpstate->parent;
 
    curpstate->eventcount.vword.integr++;
-   StrLen(parent->eventcode) = 1;
-   StrLoc(parent->eventcode) = (char *)&allchars[FromAscii(event)&0xFF];
+   MakeStr((char *)&allchars[FromAscii(event)&0xFF], 1, &parent->eventcode);
    mt_activate(&(parent->eventcode), NULL,
                (struct b_coexpr *)curpstate->parent->Mainhead);
    }

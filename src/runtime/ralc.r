@@ -387,6 +387,9 @@ struct b_coexpr *alccoexp()
    ep->tmplevel = 0;
    ep->have_thread = 0;
    ep->alive = 0;
+#ifdef Graphics3D
+   ep->glbaton[0] = NULL;
+#endif                                  /* Graphics3D */
 #ifdef Concurrent
    /*
     * The block comes from malloc(), maybe memory of a collected one.
@@ -545,6 +548,9 @@ MUTEX_LOCKID_CONTROLLED(MTX_ALCNUM);
    ep->tmplevel = 0;
    ep->have_thread = 0;
    ep->alive = 0;
+#ifdef Graphics3D
+   ep->glbaton[0] = NULL;
+#endif                                  /* Graphics3D */
 #ifdef Concurrent
 #ifdef MultiProgram
    if(icodesize>0){
@@ -585,6 +591,12 @@ struct b_cset *f()
    EVVal(sizeof (struct b_cset), e_cset);
    AlcFixBlk(blk, b_cset, T_Cset)
    blk->size = -1;              /* flag size as not yet computed */
+#ifdef UniconUnicode
+   blk->blksize = sizeof(struct b_cset);
+   blk->tag = 0;
+   blk->nranges = 0;
+   blk->range[0].from = blk->range[0].to = 0;
+#endif                                  /* UniconUnicode */
 
    /*
     * Zero the bit array.
@@ -600,6 +612,42 @@ alccset_macro(alccset_1,E_Cset)
 #else                                   /* MultiProgram */
 alccset_macro(alccset,0)
 #endif                                  /* MultiProgram */
+
+#ifdef UniconUnicode
+#begdef alccset_n_macro(f, e_cset)
+/*
+ * alccset_n - allocate a cset with room for n codepoint ranges. The
+ * bitmap and the ranges are zero, nranges is 0 and the tag is clear.
+ */
+
+struct b_cset *f(word n)
+   {
+   register struct b_cset *blk;
+   register uword size;
+   register word i;
+   CURTSTATE();
+
+   size = CsetBlkSize(n);
+   EVVal((word)size, e_cset);
+   AlcBlk(blk, b_cset, T_Cset, size);
+   blk->blksize = size;
+   blk->size = -1;
+   for (i = 0; i < CsetSize; i++)
+      blk->bits[i] = 0;
+   blk->tag = 0;
+   blk->nranges = 0;
+   for (i = 0; i < (n > 1 ? n : 1); i++)
+      blk->range[i].from = blk->range[i].to = 0;
+   return blk;
+   }
+#enddef
+#ifdef MultiProgram
+alccset_n_macro(alccset_n_0,0)
+alccset_n_macro(alccset_n_1,E_Cset)
+#else                                   /* MultiProgram */
+alccset_n_macro(alccset_n,0)
+#endif                                  /* MultiProgram */
+#endif                                  /* UniconUnicode */
 
 
 #begdef alcfile_body(e_file, mtx)
@@ -802,20 +850,20 @@ struct b_cons *alccons(union block *data)
  */
 struct b_list *alclisthdr(uword size, union block *bptr)
 {
+   tended union block *array = bptr;    /* the collector may move it */
    register struct b_list *blk;
-   CURTSTATE();
 
    AlcFixBlk(blk, b_list, T_List)
    blk->size = size;
    SERIAL_LOCK(MTX_LIST_SER);
    blk->id = NEXT_SERIAL(list_ser);
    SERIAL_UNLOCK(MTX_LIST_SER);
-   blk->listhead = bptr;
+   blk->listhead = array;
    blk->listtail = NULL;
    INIT_SHARED(blk);
    INIT_LIST_SYNC(blk);
 #ifdef Arrays
-   ( (struct b_realarray *) bptr)->listp = (union block *)blk;
+   ( (struct b_realarray *) array)->listp = (union block *)blk;
 #endif                                  /* Arrays */
    return blk;
 }
@@ -1142,11 +1190,15 @@ char *f(register char *s, register word slen)
    /* a negative length would move strfree backwards over live strings */
    if (slen < 0)
       return NULL;
+#ifdef UniconUnicode
+   /* a length past the byte length bits of a descriptor */
+   if ((uword)slen > (uword)ByteLenMask)
+      return NULL;
+#endif                                  /* UniconUnicode */
 
 #if e_string
    if (!noMTevents){
-      StrLen(ts) = slen;
-      StrLoc(ts) = s;
+      MakeStr(s, slen, &ts);
       EVVal(slen, e_string);
       s = StrLoc(ts);
       }
@@ -1156,8 +1208,7 @@ char *f(register char *s, register word slen)
     * Make sure there is enough room in the string space.
     */
    if (DiffPtrs(strend,strfree) < slen) {
-      StrLen(ts) = slen;
-      StrLoc(ts) = s;
+      MakeStr(s, slen, &ts);
       if (!reserve(Strings, slen)){
          return NULL;
       }

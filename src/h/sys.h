@@ -93,6 +93,8 @@
       #endif                                    /* PosixFns */
       #include <mmsystem.h>
       #include <process.h>
+      /* wglCreateContextAttribsARB, which rtt cannot declare */
+      typedef HGLRC (WINAPI *wglcreate_t)(HDC, HGLRC, const int *);
    #else                                        /* MSWindows */
       #if NT
       #ifndef PATH_MAX
@@ -196,6 +198,7 @@
    #include <sys/file.h>
 #endif                                  /* HAVE_FILE_H */
    #include <termios.h>
+   #include <sys/ioctl.h>
    #include <poll.h>
    #ifdef SysSelectH
       #include <sys/select.h>
@@ -204,7 +207,6 @@
    #include <fcntl.h>
 #endif                                  /* PseudoPty || Audio */
 #ifdef Audio
-   #include <sys/ioctl.h>
    #ifdef HAVE_LINUX_SOUNDCARD_H
       #include <linux/soundcard.h>
    #endif                               /* HAVE_LINUX_SOUNDCARD_H */
@@ -385,17 +387,16 @@
 #if HAVE_LIBGL
 #if defined(__APPLE__) && defined(SDLGraphics)
 #include <OpenGL/gl.h>
-#include <OpenGL/glu.h>
 #else                                   /* __APPLE__ && SDLGraphics */
 #include <GL/gl.h>
 #ifdef XWindows
 #include <GL/glx.h>
 #endif                                  /* XWindows */
-#include <GL/glu.h>
 #endif                                  /* __APPLE__ && SDLGraphics */
 #if HAVE_LIBFREETYPE
    #include <ft2build.h>
    #include FT_FREETYPE_H
+   #include FT_OUTLINE_H
    #define PNG_SKIP_SETJMP_CHECK        /*
                                          * Fixes compile error for Ubuntu 16.04:
                                          * 'expected [...] before __pngconf.h in
@@ -456,19 +457,7 @@
         #include <AL/al.h>
         #include <AL/alc.h>
         #include <AL/alext.h>
-/*
- * 10/2008: alut.h is a legacy header. Putting this in to see what breaks.
- */
-#if HAVE_ALUT
-        #include <AL/alut.h>
-#endif
 #endif                                  /* HAVE_LIBOPENAL */
-
-/* Ogg Vorbis */
-#ifdef HAVE_LIBOGG
-        #include <vorbis/codec.h>
-        #include <vorbis/vorbisfile.h>
-#endif                                  /* HAVE_LIBOGG */
 
 /* OpenCL */
 #ifdef HAVE_LIBCL

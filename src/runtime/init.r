@@ -28,6 +28,16 @@ static void install_cstack_signals(void);
  */
 static char main_segv_altstack[SegvAltStackSize];
 #endif                                  /* UNIX */
+
+/*
+ * A host program that embeds the run-time system as a library keeps its
+ * own signal handlers and process limits unless it asks for Unicon's.
+ */
+#ifdef UniconLibrary
+#define ProcessWide embed_signals
+#else                                   /* UniconLibrary */
+#define ProcessWide 1
+#endif                                  /* UniconLibrary */
 FILE            *pathOpen       (char *fname, char *mode);
 
 /*
@@ -145,6 +155,11 @@ int noerrbuf;                           /* if nonzero, do not buffer stderr */
 #ifndef Concurrent
 struct descrip maps2;                   /* second cached argument of map */
 struct descrip maps3;                   /* third cached argument of map */
+#ifdef UniconUnicode
+struct descrip uqpos_str;               /* string of the last uq_seek_pos() */
+word uqpos_n = -1;                      /* its codepoint count, or -1 */
+word uqpos_cp, uqpos_b;                 /* codepoint and byte offset found */
+#endif                                  /* UniconUnicode */
 #endif /* Concurrent */
 
 #if !(defined(MultiProgram) || ConcurrentCOMPILER)
@@ -581,11 +596,16 @@ deliberate syntax errror
    else
       v = NULL;
    if (v == NULL || (*v && strcmp(v, "Z"))) {
+#ifdef UniconLibrary
+      if (!embed_quiet())
+#endif                                  /* UniconLibrary */
+      {
       fprintf(stderr,"icode version mismatch in %s\n", name);
       /* the version need not be terminated within config */
       fprintf(stderr,"\ticode version: %.*s\n", (int)sizeof(hdr->config),
               (char *)hdr->config);
       fprintf(stderr,"\texpected version: %s\n",IVersion);
+      }
       close(fdname);
       if (versioncheck_only) exit(-1);
       error(name, "cannot run");
@@ -688,6 +708,11 @@ void init_threadstate( struct threadstate *ts)
    /* used in fstr.r, map() */
    ts->Maps2 = nulldesc;
    ts->Maps3 = nulldesc;
+#ifdef UniconUnicode
+   ts->Uqpos_str = nulldesc;
+   ts->Uqpos_n = -1;
+   ts->Uqpos_cp = ts->Uqpos_b = 0;
+#endif                                  /* UniconUnicode */
 
 #ifdef PosixFns
    ts->Nsaved=0;
@@ -705,8 +730,7 @@ void init_threadstate( struct threadstate *ts)
 #endif                                  /* !COMPILER */
 
    MakeInt(1, &(ts->Kywd_pos));
-   StrLen(ts->ksub) = 0;
-   StrLoc(ts->ksub) = "";
+   MakeStr("", 0, &ts->ksub);
 
    ts->Kywd_ran = zerodesc;
    IntVal(ts->Kywd_ran) = unicon_getrandom();
@@ -718,6 +742,10 @@ void init_threadstate( struct threadstate *ts)
    ts->Have_errval = 0;
    ts->T_have_val = 0;
    ts->K_errortext = emptystr;
+#ifdef Messaging
+   ts->M_exceptbuf = NULL;
+   ts->M_error = ts->M_connerrno = ts->M_waiting = 0;
+#endif                                  /* Messaging */
    ts->K_errorvalue = nulldesc;
    ts->T_errorvalue = nulldesc;
 #ifdef PosixFns
@@ -827,8 +855,7 @@ void init_progstate(struct progstate *pstate);
 #endif                                  /* Concurrent */
 
 #ifdef MultiProgram
-   StrLen(rootpstate.Kywd_prog) = strlen(prog_name);
-   StrLoc(rootpstate.Kywd_prog) = prog_name;
+   MakeStr(prog_name, strlen(prog_name), &rootpstate.Kywd_prog);
 
    rootpstate.Kywd_time_elsewhere = 0;
    rootpstate.Kywd_time_out = 0;
@@ -938,7 +965,7 @@ Deliberate Syntax Error
     * Raise the soft limit for the main C stack and let the kernel grow
     * it on demand.  Linux stops at MainCStackFloor; see MainCStackWanted.
     */
-   {
+   if (ProcessWide) {
       struct rlimit rl;
       unsigned long want = MainCStackWanted;
       /*
@@ -977,7 +1004,8 @@ Deliberate Syntax Error
     */
    segv_thread_init(main_segv_altstack, 1);
    }
-   signal(SIGFPE, SigFncCast fpetrap);
+   if (ProcessWide)
+      signal(SIGFPE, SigFncCast fpetrap);
 #elif VMS
    signal(SIGSEGV, SigFncCast segvtrap);
    signal(SIGFPE, SigFncCast fpetrap);
@@ -1013,6 +1041,9 @@ Deliberate Syntax Error
    if (fname == NULL) {
       error(name, "cannot open interpreter file");
       }
+#ifdef UniconLibrary
+   embed_past_header = 1;               /* a failure now is not undone */
+#endif                                  /* UniconLibrary */
 
    MakeInt(hdr.trace, &(kywd_trc));
 
@@ -1184,6 +1215,9 @@ Deliberate Syntax Error
    makesem(mainhead);
    mainhead->thread = pthread_self();
    mainhead->alive = 1;
+#ifdef Graphics3D
+   mainhead->glbaton[0] = NULL;
+#endif                                  /* Graphics3D */
 #ifdef Concurrent
    /*
     * This is the first node in the chain. It will be always the first.
@@ -1292,7 +1326,9 @@ Deliberate Syntax Error
 #endif                                  /* PORT */
 
 #if UNIX || VMS
-   if (noerrbuf)
+   if (!ProcessWide)
+      ;                                 /* the host's stderr stands */
+   else if (noerrbuf)
       setbuf(stderr, NULL);
    else {
       char *buf;
@@ -1440,14 +1476,16 @@ Deliberate Syntax Error
 #endif                                  /* MVS || VM */
 
 #if UNIX || VMS
-      signal(SIGSEGV, SIG_DFL);
+      if (ProcessWide)
+         signal(SIGSEGV, SIG_DFL);
 #host #if defined(__APPLE__) || defined(__FreeBSD__)
       /*
        * The guard page is SIGBUS on macOS and on FreeBSD, and that
        * handler was installed before ICONCORE was read.  Restore the
        * default for it too, or a stack overflow still skips the core.
        */
-      signal(SIGBUS, SIG_DFL);
+      if (ProcessWide)
+         signal(SIGBUS, SIG_DFL);
 #host #endif
 #endif                                  /* UNIX || VMS */
 
@@ -1662,7 +1700,7 @@ void segv_thread_init(char *altstack, int ismain)
     * needs its own alternate stack, which is what makes segvtrap()
     * runnable when this thread's C stack is exhausted.
     */
-   if (ismain)
+   if (ismain && ProcessWide)
       install_cstack_signals();
 #host #ifdef __HAIKU__
 #ifdef Concurrent
@@ -1760,9 +1798,10 @@ void segv_thread_init(char *altstack, int ismain)
     * out: qemu-user maps its whole guest stack at startup and ignores
     * setrlimit(RLIMIT_STACK).  A worker thread's size is not
     * RLIMIT_STACK, so its recorded base is left alone.  An unlimited
-    * main stack has no base worth trusting.
+    * main stack has no base worth trusting.  An embedding host may load
+    * the program from any of its threads, so there the mapping stands.
     */
-   if (ismain) {
+   if (ismain && ProcessWide) {
       struct rlimit rl;
       char *mapped = cs->lo;
       char *rlim_lo = NULL;
@@ -1799,6 +1838,8 @@ void segv_thread_init(char *altstack, int ismain)
       cstack_safe_hi = (stack_hi > cs->top) ? stack_hi : cs->top;
       }
 #host #endif
+   if (!ProcessWide)
+      return;                           /* the host's signal stacks stand */
 #ifdef Concurrent
    if (ismain)
       pthread_key_create(&segv_altstack_key, segv_altstack_free);
@@ -2026,11 +2067,14 @@ void segvtrap()
    /*
     * With no Unicon frame, the report says only "in startup code": the
     * fault was before main() was called or after it returned.  Show
-    * where it was in C.
+    * where it was in C.  On Haiku, show it for every fault: a thread
+    * may be stopped there by a signal anywhere in the run-time system.
     */
    {
    CURTSTATE_AND_CE();
+#host #ifndef __HAIKU__
    if (pfp == NULL)
+#host #endif
       print_cstack(si != NULL ? si->si_addr : NULL, uc);
    }
 #endif                                  /* UNIX */
@@ -2049,6 +2093,11 @@ int is_startup_error;
 void error(char *s1, char *s2)
    {
 
+#ifdef UniconLibrary
+   if (embed_startup_error(s1, s2))
+      ;                                 /* recorded for the host */
+   else
+#endif                                  /* UniconLibrary */
    if (!s1)
       fprintf(stderr, "error in startup code\n%s\n", s2);
    else
@@ -2098,6 +2147,9 @@ void syserr(char *s)
    fflush(stderr);
    if (dodump)
       abort();
+#ifdef UniconLibrary
+   embed_fatal = 1;                     /* the state is not to be trusted */
+#endif                                  /* UniconLibrary */
    c_exit(EXIT_FAILURE);
    }
 
@@ -2120,6 +2172,10 @@ void c_exit(int i)
 #endif                                  /* ConsoleWindow */
 
    CURTSTATE_AND_CE();
+
+#ifdef UniconLibrary
+   embed_exit(i);                       /* returns outside an embedded call */
+#endif                                  /* UniconLibrary */
 
 #if E_Exit
    if (curpstate != NULL)
@@ -2151,14 +2207,17 @@ void c_exit(int i)
            thread_control(TC_KILLALLTHREADS);
 #endif                                  /* Concurrent */
 
+#if (NT || UNIX) && defined(PosixFns)
+   tty_restore();
+#endif                                  /* (NT || UNIX) && PosixFns */
+
 #if UNIX && defined(HAVE_WORKING_VFORK)
    clear_all_filepids();
 #endif
 
-#if defined(Audio) && defined(HAVE_LIBOPENAL)
-   if (isPlaying != -1)
-      audio_exit();
-#endif                                  /* Audio && HAVE_LIBOPENAL */
+#ifdef UAudio
+   uaudio_exit();
+#endif                                  /* UAudio */
 
 #ifdef TallyOpt
    {
@@ -2297,6 +2356,13 @@ int err()
  */
  void fatalerr(int n, dptr v)
    {
+#ifdef UniconLibrary
+   /*
+    * In a library call the program goes on, and its other threads
+    * share &error: err_msg() is told by embed_noconv() instead.
+    */
+   if (!embed_fatalerr())
+#endif                                  /* UniconLibrary */
    IntVal(kywd_err) = 0;
    err_msg(n, v);
    c_exit(0);           /* unreachable; but makes clang happy */
@@ -2411,8 +2477,7 @@ void datainit()
    else
 #endif                                  /* MSWindows */
    k_errout.fd.fp = stderr;
-   StrLen(k_errout.fname) = 7;
-   StrLoc(k_errout.fname) = "&errout";
+   MakeStr("&errout", 7, &k_errout.fname);
 #ifdef ConsoleWindow
    if (!(ConsoleFlags & StdErrRedirect))
       k_errout.status = Fs_Write | Fs_Window;
@@ -2427,8 +2492,7 @@ void datainit()
 #endif                                  /* MSWindows */
    if (k_input.fd.fp == NULL)
       k_input.fd.fp = stdin;
-   StrLen(k_input.fname) = 6;
-   StrLoc(k_input.fname) = "&input";
+   MakeStr("&input", 6, &k_input.fname);
 #ifdef ConsoleWindow
    if (!(ConsoleFlags & StdInRedirect))
       k_input.status = Fs_Read | Fs_Window;
@@ -2443,8 +2507,7 @@ void datainit()
 #endif                                  /* MSWindows */
    if (k_output.fd.fp == NULL)
       k_output.fd.fp = stdout;
-   StrLen(k_output.fname) = 7;
-   StrLoc(k_output.fname) = "&output";
+   MakeStr("&output", 7, &k_output.fname);
 #ifdef ConsoleWindow
    if (!(ConsoleFlags & StdOutRedirect))
       k_output.status = Fs_Write | Fs_Window;
@@ -2455,25 +2518,18 @@ void datainit()
    IntVal(kywd_pos) = 1;
    IntVal(kywd_ran) = unicon_getrandom();
 
-   StrLen(kywd_prog) = strlen(prog_name);
-   StrLoc(kywd_prog) = prog_name;
-   StrLen(k_subject) = 0;
-   StrLoc(k_subject) = "";
+   MakeStr(prog_name, strlen(prog_name), &kywd_prog);
+   MakeStr("", 0, &k_subject);
 
-   StrLen(blank) = 1;
-   StrLoc(blank) = " ";
-   StrLen(emptystr) = 0;
-   StrLoc(emptystr) = "";
+   MakeStr(" ", 1, &blank);
+   MakeStr("", 0, &emptystr);
    BlkLoc(nullptr) = (union block *)NULL;
-   StrLen(lcase) = 26;
-   StrLoc(lcase) = "abcdefghijklmnopqrstuvwxyz";
-   StrLen(letr) = 1;
-   StrLoc(letr) = "r";
+   MakeStr("abcdefghijklmnopqrstuvwxyz", 26, &lcase);
+   MakeStr("r", 1, &letr);
    IntVal(nulldesc) = 0;
    k_errorvalue = nulldesc;
    IntVal(onedesc) = 1;
-   StrLen(ucase) = 26;
-   StrLoc(ucase) = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+   MakeStr("ABCDEFGHIJKLMNOPQRSTUVWXYZ", 26, &ucase);
    IntVal(zerodesc) = 0;
 
 #ifdef MultiProgram
@@ -2618,6 +2674,9 @@ void init_progstate(struct progstate *pstate){
    pstate->Alcbignum = alcbignum_0;
 #endif                                  /* LargeInts */
    pstate->Alccset = alccset_0;
+#ifdef UniconUnicode
+   pstate->Alccset_n = alccset_n_0;
+#endif                                  /* UniconUnicode */
    pstate->Alcfile = alcfile;
    pstate->Alchash = alchash_0;
    pstate->Alcsegment = alcsegment_0;
@@ -2788,8 +2847,7 @@ struct b_coexpr
    pstate = coexp->program;
    pstate->tstate->K_current.dword = D_Coexpr;
 
-   StrLen(pstate->Kywd_prog) = strlen(prog_name);
-   StrLoc(pstate->Kywd_prog) = prog_name;
+   MakeStr(prog_name, strlen(prog_name), &pstate->Kywd_prog);
    MakeInt(hdr.trace, &(pstate->Kywd_trc));
 
    /*

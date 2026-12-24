@@ -24,10 +24,6 @@ HDRS = ../h/define.h ../h/config.h ../h/typedefs.h ../h/monitor.h\
 	  ../h/rmacros.h ../h/rexterns.h ../h/rstructs.h $(AUTO_H)\
 	  ../h/rproto.h ../h/mproto.h ../h/version.h ../h/sys.h
 
-GRAPHICSHDRS = ../h/graphics.h ../h/xwin.h ../h/sdlwin.h ../h/ucanvas.h ../h/usdlwin.h \
-	../h/corefont.h
-GRAPHICSRI = rxwin.ri rmswin.ri rsdlwin.ri rwin3d.ri ropengl.ri rd3d.ri
-
 .PHONY: update_rev pgo-clean
 
 # default: iconx
@@ -42,17 +38,9 @@ update_rev:
 # Make entries for iconx
 #
 
-XOBJS=	xcnv.$(O)     xdata.$(O)    xdef.$(O)     xerrmsg.$(O)  xextcall.$(O) xfconv.$(O)  \
-	xfload.$(O)   xfmath.$(O)   xfmisc.$(O)   xfmonitr.$(O) xfscan.$(O)   xfstr.$(O)   \
-	xfstranl.$(O) xfstruct.$(O) xfsys.$(O)    xfwindow.$(O) xfwindow3d.$(O) ximain.$(O) ximisc.$(O) \
-	xinit.$(O)    xinterp.$(O)  xinvoke.$(O)  xfdb.$(O)     xkeyword.$(O) xlmisc.$(O)  \
-	xoarith.$(O)  xoasgn.$(O)   xocat.$(O)    xocomp.$(O)	xomisc.$(O)   xoref.$(O)   \
-	xoset.$(O)    xovalue.$(O)  xralc.$(O)    xrcoexpr.$(O) xrcomp.$(O)   xrdb.$(O)    \
-	xrdebug.$(O)  xrlocal.$(O)  xrlrgint.$(O) xrmemmgt.$(O) xrmisc.$(O)   xrstruct.$(O)\
-	xrsys.$(O)    xrgfxsys.$(O) xrwinsys.$(O) xrwindow.$(O) xfxtra.$(O)   xrwinrsc.$(O)\
-	xrposix.$(O)  xrmsg.$(O)    xraudio.$(O)
+include $(srcdir)/xobjs.mk
 
-# Compiler RTL objects from urtt (batched in one invocation); optional drawstring add-on.
+# Compiler RTL objects from urtt (batched in one invocation).
 RTL_COBJS=	cnv.$(O)     data.$(O)    def.$(O)     errmsg.$(O)  extcall.$(O) fconv.$(O)  \
 	fload.$(O)   fmath.$(O)   fmisc.$(O)   fmonitr.$(O) fscan.$(O)   fstr.$(O)   \
 	fstranl.$(O) fstruct.$(O) fsys.$(O)    fwindow.$(O) fwindow3d.$(O) imain.$(O) imisc.$(O) \
@@ -63,7 +51,7 @@ RTL_COBJS=	cnv.$(O)     data.$(O)    def.$(O)     errmsg.$(O)  extcall.$(O) fcon
 	rsys.$(O)    rgfxsys.$(O) rwinsys.$(O) rwindow.$(O) fxtra.$(O)   rwinrsc.$(O)\
 	rposix.$(O)  rmsg.$(O)    raudio.$(O)
 
-COBJS=	$(RTL_COBJS) $(COMMONDRAWSTRING)
+COBJS=	$(RTL_COBJS)
 
 # All headers that affect any RTL .r translation (must match former explicit rules).
 RTL_BATCH_DEPS = $(RTLSRC) $(HDRS) ../h/feature.h ../h/revision.h \
@@ -145,36 +133,15 @@ x%.$(O): %.r $(HDRS)
 	$(SLNT)$(CC) $(NTCONSOLE) $(CPPFLAGS) $(CFLAGS) $(PGO_CFLAGS) -c x$*.c
 	$(SLNT)$(RM) x$*.c
 
-xdata.$(O): data.r $(HDRS) ../h/kdefs.h ../h/fdefs.h ../h/odefs.h
-
-xfsys.$(O): fsys.r $(HDRS) $(GRAPHICSHDRS)
-
-xfwindow.$(O): fwindow.r $(HDRS) $(GRAPHICSHDRS)
-
-xfwindow3d.$(O): fwindow3d.r $(HDRS) $(GRAPHICSHDRS)
-
 # Pin the interpreter's opcode cases to 32-byte boundaries; see
 # INTERP_CFLAGS in configure.ac.
 xinterp.$(O): CFLAGS += $(INTERP_CFLAGS)
 
-xkeyword.$(O): keyword.r $(HDRS) ../h/feature.h ../h/revision.h
+xkeyword.$(O): keyword.r
 	$(SLNT)$(RTT) $(RTT_JFLAG) $(NTCONSOLE) -x -I$(dir $(AUTO_H)) $<
 	$(SLNT)$(CC) $(NTCONSOLE) $(CPPFLAGS) $(CFLAGS) $(PGO_CFLAGS) -c xkeyword.c
 	$(SLNT)$(RM) xkeyword.c
 
-xrposix.$(O): rposix.r rcrypto.ri $(HDRS) ../h/posix.h
-
-xrmsg.$(O): rmsg.r $(HDRS) ../h/messagin.h
-
-xfxtra.$(O): fxtra.r fxposix.ri fxaudio.ri $(HDRS) ../h/posix.h fxposix.ri fxpattrn.ri fxaudio.ri
-
-xrgfxsys.$(O): rgfxsys.r $(HDRS) $(GRAPHICSHDRS)
-
-xrwinsys.$(O): rwinsys.r $(HDRS) $(GRAPHICSHDRS) $(GRAPHICSRI)
-
-xrwindow.$(O): rwindow.r $(HDRS) $(GRAPHICSHDRS)
-
-xrwinrsc.$(O): rwinrsc.r $(HDRS) $(GRAPHICSHDRS) rxrsc.ri
 
 
 ####################################################################
@@ -214,9 +181,6 @@ compiler-rtl-stamp: $(RTL_BATCH_DEPS)
 # Objects come from the stamp recipe; if you delete a single $(RTL_COBJS) by hand,
 # also remove compiler-rtl-stamp (or run clean) so urtt runs again.
 $(RTL_COBJS): compiler-rtl-stamp ;
-
-../common/drawstring3d.o: ../common/drawstring3d.cc
-	cd ../common; $(MAKE) drawstring3d.o
 
 # Remove the iconx objects so that the pgo target of the top-level Makefile
 # can rebuild them with other flags.
