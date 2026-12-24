@@ -154,7 +154,7 @@ function{1} Clone(argv[argc])
       int child_window=0;
 #ifdef Graphics3D
       int is_texture=0;
-      int texhandle;
+      int texhandle = 0;
 #endif                                  /* Graphics3D */
       tended struct descrip f;
       tended struct b_record *rp;
@@ -287,6 +287,18 @@ function{1} Clone(argv[argc])
          }
       if (child_window)
                my_wmap(w2);
+
+#ifdef Graphics3D
+      /* lights belong to the OpenGL context, which there is only now */
+      if (child_window == CHILD_WIN3D)
+         for (n = warg; n < argc; n++)
+            if (is:string(argv[n]) && StrLen(argv[n]) > 5 &&
+                strncmp(StrLoc(argv[n]), "light", 5) == 0) {
+               sbuf2 = nulldesc;
+               (void) wattrib(w2, StrLoc(argv[n]), StrLen(argv[n]), &sbuf2,
+                              answer, sizeof answer);
+               }
+#endif                                  /* Graphics3D */
 
       Protect(BlkLoc(result) =
               (union block *)alcfile((FILE *)w2, Fs_Window|Fs_Read|Fs_Write
@@ -602,7 +614,7 @@ end
 
 function{1} DrawArc(argv[argc])
    abstract {
-      return file
+      return file ++ record
       }
    body {
       wbp w;
@@ -612,6 +624,16 @@ function{1} DrawArc(argv[argc])
       double a1, a2;
 
       OptWindow(w);
+#ifdef Graphics3D
+      if (w->context->is_3D && w->context->overlay) {
+         tended struct descrip f;
+         if (overshape(w, argv + warg, argc - warg, "DrawArc", &f) != Succeeded)
+            runerr(0);
+         if (w->window->buffermode == IMMEDIATE3D)
+            showdraw3d(w);
+         return f;
+         }
+#endif                                  /* Graphics3D */
       j = 0;
       for (i = warg; i < argc || i == warg; i += 6) {
          if (j == MAXXOBJS) {
@@ -683,13 +705,23 @@ end
 
 function{1} DrawCircle(argv[argc])
    abstract {
-      return file
+      return file ++ record
       }
    body {
       wbp w;
       int warg = 0, r;
 
       OptWindow(w);
+#ifdef Graphics3D
+      if (w->context->is_3D && w->context->overlay) {
+         tended struct descrip f;
+         if (overshape(w, argv + warg, argc - warg, "DrawCircle", &f) != Succeeded)
+            runerr(0);
+         if (w->window->buffermode == IMMEDIATE3D)
+            showdraw3d(w);
+         return f;
+         }
+#endif                                  /* Graphics3D */
       r = docircles(w, argc - warg, argv + warg, 0);
       if (r < 0)
          ReturnWindow;
@@ -709,7 +741,7 @@ end
 
 function{1} DrawCurve(argv[argc])
    abstract {
-      return file
+      return file ++ record ++ new list(string ++ integer ++ new list(real))
       }
    body {
       wbp w;
@@ -748,6 +780,16 @@ function{1} DrawCurve(argv[argc])
       if (w) {
          dx = w->context->dx;
          dy = w->context->dy;
+#ifdef Graphics3D
+         if (w->context->is_3D && w->context->overlay) {
+            tended struct descrip f;
+            if (overcurve(w, argv + warg, argc - warg, &f) != Succeeded)
+               runerr(0);
+            if (w->window->buffermode == IMMEDIATE3D)
+               showdraw3d(w);
+            return f;
+            }
+#endif                                  /* Graphics3D */
          }
 
       Protect(points = (XPoint *)malloc(sizeof(XPoint) * (n+2)), runerr(305));
@@ -962,16 +1004,16 @@ end
 
 function{1} DrawLine(argv[argc])
    abstract {
-      return file
+      return file ++ new list(string ++ integer ++ new list(real))
       }
    body {
       wbp w;
       int i, j, n, warg = 0;
       XPoint points[MAXXOBJS];
       int dx, dy;
+#ifdef Graphics3D
       C_integer x1, x2, y1, y2;
       int base=0;
-#ifdef Graphics3D
       int is_texture = 0;
       int texhandle;
 #endif                                  /* Graphics3D */
@@ -1003,7 +1045,6 @@ function{1} DrawLine(argv[argc])
          word num;
          tended struct descrip f;
          tended struct descrip d;
-         tended struct b_realarray *ap;
 
          /* create a list to keep track of function information */
          if (create3Dlisthdr(&f, "DrawLine", 4)!=Succeeded)
@@ -1017,22 +1058,18 @@ function{1} DrawLine(argv[argc])
             }
 
           /* Check the number of coordinates*/
-          if (num%w->context->dim != 0 || num<w->context->dim*2)
+          if (num%DIM3D(w) != 0 || num<DIM3D(w)*2)
             runerr(146);
 
          if (cplist2realarray(&argv[warg], &d, 0, num, 0)!=Succeeded)
            runerr(305, argv[warg]);
-         ap = (struct b_realarray *) BlkD(d, List)->listhead;
          c_put(&f, &d);
 
-         c_put(&(w->window->funclist), &f);
+         dlist_put(w, &f);
 
-         /* draw the lines */
-         if (w->context->buffermode) {
-            drawpoly(w, ap->a, num, U3D_LINE_STRIP, w->context->dim);
-            swapbuffers(w, 1);
-            }
-         redraw3D(w); /* workaround an apparent render/update bug */
+         /* buffer=on leaves the drawing to Refresh() */
+         if (w->window->buffermode == IMMEDIATE3D)
+            redraw3D(w);
          return f;
          }
      else
@@ -1068,16 +1105,16 @@ end
 
 function{1} DrawPoint(argv[argc])
    abstract {
-      return file
+      return file ++ new list(string ++ integer ++ new list(real))
       }
    body {
       wbp w;
       int i, j, n, warg = 0;
       XPoint points[MAXXOBJS];
       int dx, dy;
+#ifdef Graphics3D
       C_integer x,y;
       int base=0;
-#ifdef Graphics3D
       int is_texture=0;
       int texhandle;
 #endif                                  /* Graphics3D */
@@ -1102,7 +1139,6 @@ function{1} DrawPoint(argv[argc])
          word num;
          tended struct descrip f;
          tended struct descrip d;
-         tended struct b_realarray *ap;
 
 
          /* create a list to store function information */
@@ -1117,21 +1153,18 @@ function{1} DrawPoint(argv[argc])
             }
 
          /* Check the number of coordinates*/
-         if (num%w->context->dim!=0)
+         if (num%DIM3D(w)!=0)
            runerr(146);
 
          if (cplist2realarray(&argv[warg], &d, 0, num, 0)!=Succeeded)
            runerr(305, argv[warg]);
-         ap = (struct b_realarray *) BlkD(d, List)->listhead;
          c_put(&f, &d);
 
-         c_put(&(w->window->funclist), &f);
+         dlist_put(w, &f);
 
-         if (w->context->buffermode) {
-            drawpoly(w, ap->a, num, U3D_POINTS, w->context->dim);
-            swapbuffers(w, 1);
-            }
-         redraw3D(w); /* workaround an apparent render/update bug */
+         /* buffer=on leaves the drawing to Refresh() */
+         if (w->window->buffermode == IMMEDIATE3D)
+            redraw3D(w);
          return f;
          }
       else
@@ -1165,7 +1198,7 @@ end
 
 function{1} DrawPolygon(argv[argc])
    abstract {
-      return file
+      return file ++ new list(string ++ integer ++ new list(real))
       }
    body {
       wbp w;
@@ -1178,7 +1211,6 @@ function{1} DrawPolygon(argv[argc])
          word num;
          tended struct descrip f;
          tended struct descrip d;
-         tended struct b_realarray *ap;
 
          /* create a list for function information */
          if (create3Dlisthdr(&f, "DrawPolygon", 4)!=Succeeded)
@@ -1191,22 +1223,18 @@ function{1} DrawPolygon(argv[argc])
             num = argc-warg;
             }
           /* Check the number of coordinates*/
-          if (num%w->context->dim!=0 || num<3*w->context->dim)
+          if (num%DIM3D(w)!=0 || num<3*DIM3D(w))
             runerr(146);
 
          if (cplist2realarray(&argv[warg], &d, 0, num, 0)!=Succeeded)
            runerr(305, argv[warg]);
-         ap = (struct b_realarray *) BlkD(d, List)->listhead;
          c_put(&f, &d);
 
-         c_put(&(w->window->funclist), &f);
+         dlist_put(w, &f);
 
-         /* draw the polygon */
-         if (w->context->buffermode) {
-            drawpoly(w, ap->a, num, U3D_LINE_LOOP /* w->context->meshmode*/, w->context->dim);
-            swapbuffers(w, 1);
-            }
-         redraw3D(w); /* workaround an apparent render/update bug */
+         /* buffer=on leaves the drawing to Refresh() */
+         if (w->window->buffermode == IMMEDIATE3D)
+            redraw3D(w);
          return f;
          }
       else
@@ -1254,20 +1282,31 @@ end
 
 function{1} DrawRectangle(argv[argc])
    abstract {
-      return file
+      return file ++ record
       }
    body {
       wbp w;
-      int i, j, r, n, warg = 0;
+      int i, j, r, warg = 0;
       XRectangle recs[MAXXOBJS];
       C_integer x, y, width, height;
-      int base=0;
 #ifdef Graphics3D
+      int n;
+      int base=0;
       int is_texture=0;
       int texhandle;
 #endif                                  /* Graphics3D */
 
       OptTexWindow(w);
+#ifdef Graphics3D
+      if (w->context->is_3D && w->context->overlay) {
+         tended struct descrip f;
+         if (overshape(w, argv + warg, argc - warg, "DrawRectangle", &f) != Succeeded)
+            runerr(0);
+         if (w->window->buffermode == IMMEDIATE3D)
+            showdraw3d(w);
+         return f;
+         }
+#endif                                  /* Graphics3D */
 
 #ifdef Graphics3D
       if (is_texture) {
@@ -1314,15 +1353,15 @@ end
 
 function{1} DrawSegment(argv[argc])
    abstract {
-      return file
+      return file ++ new list(string ++ integer ++ new list(real))
       }
    body {
       wbp w;
       int i, j, n, warg = 0, dx, dy;
       XSegment segs[MAXXOBJS];
+#ifdef Graphics3D
       C_integer x1, x2, y1, y2;
       int base=0;
-#ifdef Graphics3D
       int is_texture=0;
       int texhandle;
 #endif                                  /* Graphics3D */
@@ -1346,7 +1385,6 @@ function{1} DrawSegment(argv[argc])
          word num;
          tended struct descrip f;
          tended struct descrip d;
-         tended struct b_realarray *ap;
 
          /* create a list for function information */
          if (create3Dlisthdr(&f, "DrawSegment", 4)!=Succeeded)
@@ -1360,22 +1398,18 @@ function{1} DrawSegment(argv[argc])
             }
 
           /* Check the number of coordinates*/
-          if (num%(2*w->context->dim) != 0)
+          if (num%(2*DIM3D(w)) != 0)
             runerr(146);
 
          if (cplist2realarray(&argv[warg], &d, 0, num, 0)!=Succeeded)
            runerr(305, argv[warg]);
-         ap = (struct b_realarray *) BlkD(d, List)->listhead;
          c_put(&f, &d);
 
-         /* draw the line segments */
-         c_put(&(w->window->funclist), &f);
+         dlist_put(w, &f);
 
-         if (w->context->buffermode) {
-            drawpoly(w, ap->a, argc-warg, U3D_LINES, w->context->dim);
-            swapbuffers(w, 1);
-            }
-         redraw3D(w);
+         /* buffer=on leaves the drawing to Refresh() */
+         if (w->window->buffermode == IMMEDIATE3D)
+            redraw3D(w);
          return f;
          }
        else
@@ -1418,19 +1452,28 @@ function{1} DrawString(argv[argc])
       }
    body {
       wbp w;
-      int i, j, n, len, warg = 0, nf;
+      int i, n, len, warg = 0;
       tended char *s;
-      double x, y, z;
       tended struct descrip f;
       tended struct b_record *rp;
-      dptr constr = NULL;
-      int draw_code;
 
       OptWindow(w);
 #ifdef Graphics3D
       if (w->context->is_3D) {
+         int j, nf, draw_code;
+         double x, y, z;
+         dptr constr = NULL;
 
+         if (w->context->overlay) {
+            if (overshape(w, argv + warg, argc - warg, "DrawString", &f)
+                != Succeeded)
+               runerr(0);
+            if (w->window->buffermode == IMMEDIATE3D)
+               showdraw3d(w);
+            return f;
+            }
          if (argc - warg < 3) fail;
+         if (argc - warg == 3) runerr(103);
 
          if (!constr) {
             if (!(constr = rec_structor3d("gl_drawstring3d")))
@@ -1446,8 +1489,8 @@ function{1} DrawString(argv[argc])
             runerr(102, argv[warg+2]);
          if (!(cnv:C_string(argv[warg+3], s)))
             runerr(103, argv[warg+3]);
-         drawstrng3d(w, (double) x, (double) y, (double) z, s);
-         swapbuffers(w, 1);
+         if (w->window->buffermode == IMMEDIATE3D)
+            drawstrng3d(w, x, y, z, s);
 
          /* create a record of the graphical object */
 
@@ -1464,8 +1507,11 @@ function{1} DrawString(argv[argc])
          for(j = warg; j < warg + 3; j++)
             rp->fields[2 + j - warg] = argv[j];
          MakeStr(s, strlen(s), &(rp->fields[5]));
-         c_put(&(w->window->funclist), &f);
+         dlist_put(w, &f);
 
+         /* buffer=on leaves the drawing to Refresh() */
+         if (w->window->buffermode == IMMEDIATE3D)
+            showdraw3d(w);
          return f;
          }
       else
@@ -1499,11 +1545,12 @@ function{1} EraseArea(argv[argc])
       }
    body {
       wbp w;
-      wcp wc=NULL;
-      int warg = 0, i, r, n;
+      int warg = 0, i, r;
       C_integer x, y, width, height;
-      int base=0;
 #ifdef Graphics3D
+      wcp wc=NULL;
+      int n;
+      int base=0;
       int is_texture=0;
       int texhandle;
 #endif                                  /* Graphics3D */
@@ -1529,13 +1576,18 @@ function{1} EraseArea(argv[argc])
       if (wc->is_3D) {
          if(create_display_list(w, 40000) == Failed)
             runerr(0);
+         /* what is drawn next, now and in each redraw, starts from here */
+         reset_3dattrs(w);
+         w->window->start3d = wc->a3d;
 
 #if HAVE_LIBGL
          /* need to free selectionnamelist entries here */
-         wc->selectionnamecount=0;
+         w->window->selectionnamecount=0;
 #endif                                  /* HAVE_LIBGL */
+         makecurrent(w);
          erasetocolor(RED(wc->bg), GREEN(wc->bg), BLUE(wc->bg));
-         swapbuffers(w, 0);
+         if (w->window->buffermode == IMMEDIATE3D)
+            swapbuffers(w, 0);
          ReturnWindow;
          }
 #endif                                  /* Graphics3D */
@@ -1688,7 +1740,7 @@ end
 
 function{1} FillArc(argv[argc])
    abstract {
-      return file
+      return file ++ record
       }
    body {
       wbp w;
@@ -1698,6 +1750,16 @@ function{1} FillArc(argv[argc])
       double a1, a2;
 
       OptWindow(w);
+#ifdef Graphics3D
+      if (w->context->is_3D && w->context->overlay) {
+         tended struct descrip f;
+         if (overshape(w, argv + warg, argc - warg, "FillArc", &f) != Succeeded)
+            runerr(0);
+         if (w->window->buffermode == IMMEDIATE3D)
+            showdraw3d(w);
+         return f;
+         }
+#endif                                  /* Graphics3D */
       j = 0;
       for (i = warg; i < argc || i == warg; i += 6) {
          if (j == MAXXOBJS) {
@@ -1763,13 +1825,23 @@ end
 
 function{1} FillCircle(argv[argc])
    abstract {
-      return file
+      return file ++ record
       }
    body {
       wbp w;
       int warg = 0, r;
 
       OptWindow(w);
+#ifdef Graphics3D
+      if (w->context->is_3D && w->context->overlay) {
+         tended struct descrip f;
+         if (overshape(w, argv + warg, argc - warg, "FillCircle", &f) != Succeeded)
+            runerr(0);
+         if (w->window->buffermode == IMMEDIATE3D)
+            showdraw3d(w);
+         return f;
+         }
+#endif                                  /* Graphics3D */
       r = docircles(w, argc - warg, argv + warg, 1);
       if (r < 0)
          ReturnWindow;
@@ -1787,11 +1859,11 @@ end
 
 function{1} FillPolygon(argv[argc])
    abstract {
-      return file
+      return file ++ new list(string ++ integer ++ new list(real))
       }
    body {
       wbp w;
-      int i, n, warg = 0, num;
+      int i, n, warg = 0;
       XPoint *points;
       int dx, dy;
       OptWindow(w);
@@ -1801,6 +1873,7 @@ function{1} FillPolygon(argv[argc])
          tended struct descrip f;
          tended struct descrip d;
          tended struct b_realarray *ap;
+         int num;
 
          /* create a list to store function information */
          if (create3Dlisthdr(&f, "FillPolygon", 4)!=Succeeded)
@@ -1815,7 +1888,7 @@ function{1} FillPolygon(argv[argc])
             }
 
          /* Check the number of coordinates*/
-         if (num%w->context->dim != 0 || num<w->context->dim*3)
+         if (num%DIM3D(w) != 0 || num<DIM3D(w)*3)
             runerr(146);
 
          if (cplist2realarray(&argv[warg], &d, 0, num, 0)!=Succeeded)
@@ -1824,12 +1897,13 @@ function{1} FillPolygon(argv[argc])
          c_put(&f, &d);
 
          /* draw polygons */
-         c_put(&(w->window->funclist), &f);
+         dlist_put(w, &f);
 
-         /*CheckArgMultiple(w->context->dim);*/
-         if (w->context->buffermode) {
-            drawpoly(w, ap->a, num, U3D_POLYGON, w->context->dim);
-            swapbuffers(w, 1);
+         /*CheckArgMultiple(DIM3D(w));*/
+         if (w->window->buffermode) {
+            if (!w->context->overlay)
+               drawpoly(w, ap->a, num, U3D_POLYGON, DIM3D(w));
+            showdraw3d(w);
             }
          return f;
          }
@@ -1868,20 +1942,31 @@ end
 
 function{1} FillRectangle(argv[argc])
    abstract {
-      return file
+      return file ++ record
       }
    body {
       wbp w;
-      int i, j, r, n, warg = 0;
+      int i, j, r, warg = 0;
       XRectangle recs[MAXXOBJS];
       C_integer x, y, width, height;
-      int base=0;
 #ifdef Graphics3D
+      int n;
+      int base=0;
       int is_texture=0;
       int texhandle;
 #endif                                  /* Graphics3D */
 
       OptTexWindow(w);
+#ifdef Graphics3D
+      if (w->context->is_3D && w->context->overlay) {
+         tended struct descrip f;
+         if (overshape(w, argv + warg, argc - warg, "FillRectangle", &f) != Succeeded)
+            runerr(0);
+         if (w->window->buffermode == IMMEDIATE3D)
+            showdraw3d(w);
+         return f;
+         }
+#endif                                  /* Graphics3D */
 
 #ifdef Graphics3D
       if (is_texture) {
@@ -1933,13 +2018,10 @@ function{0,1} Font(argv[argc])
       }
    body {
       tended char *tmp;
-      int len, nfields, draw_code;
+      int len;
       wbp w;
       int warg = 0;
       char buf[MaxCvtLen];
-      struct descrip f;
-      tended struct b_record *rp;
-      dptr constr = NULL;
 
       OptWindow(w);
 
@@ -1950,28 +2032,6 @@ function{0,1} Font(argv[argc])
          }
       getfntnam(w, buf, sizeof buf);
       len = strlen(buf);
-#ifdef Graphics3D
-      if (w->context->is_3D) {
-         if (!constr)
-            if (!(constr = rec_structor3d("gl_font3d")))
-              syserr("failed to create opengl record constructor");
-         nfields = (int) ((struct b_proc *)BlkLoc(*constr))->nfields;
-
-         Protect(rp = alcrecd(nfields, BlkLoc(*constr)), runerr(0));
-         f.dword = D_Record;
-         f.vword.bptr = (union block *) rp;
-
-         MakeStr("Font3d", 10, &(rp->fields[0]));
-
-         draw_code = si_s2i(redraw3Dnames, "Font3d");
-         if (draw_code == -1)
-             fail;
-
-         MakeInt(draw_code, &rp->fields[1]);
-         MakeInt(curr_font, &rp->fields[2]);
-         c_put(&(w->window->funclist), &f);
-        }
-#endif                                  /* Graphics3D */
       Protect(tmp = alcstr(buf, len), runerr(0));
       return string(len,tmp);
       }
@@ -2376,7 +2436,7 @@ function{3} Pixel(argv[argc])
                if (slen != StrLen(lastval) ||
                      strncmp(strout, StrLoc(lastval), slen)) {
                   Protect((StrLoc(lastval) = alcstr(strout, slen)), runerr(0));
-                  StrLen(lastval) = slen;
+                  SetStrLen(lastval, slen);
                   }
 #if COMPILER
                suspend lastval;                /* memory leak on vanquish */
@@ -2491,7 +2551,7 @@ function{0,1} ReadImage(argv[argc])
       struct imgdata imd;
 #ifdef Graphics3D
       int is_texture=0;
-      int texhandle;
+      int texhandle = 0;
 #endif                                  /* Graphics3D */
       OptTexWindow(w);
 
@@ -2650,7 +2710,7 @@ end
 
 "TextWidth(w,s) - compute text pixel width"
 
-function{1} TextWidth(argv[argc])
+function{0,1} TextWidth(argv[argc])
    abstract {
       return integer
       }
@@ -2664,6 +2724,18 @@ function{1} TextWidth(argv[argc])
       else if (!cnv:tmp_string(argv[warg],argv[warg]))
          runerr(103,argv[warg]);
 
+#ifdef Graphics3D
+      if (w->context->is_3D && w->context->overlay) {
+         double width, ascent, descent;
+         tended char *s;
+         if (!cnv:C_string(argv[warg], s))
+            runerr(103, argv[warg]);
+         if (overtext(w, s, &width, &ascent, &descent) != Succeeded)
+            fail;
+         i = (C_integer)ceil(width);
+         return C_integer i;
+         }
+#endif                                  /* Graphics3D */
       i = TEXTWIDTH(w, StrLoc(argv[warg]), StrLen(argv[warg]));
       return C_integer i;
       }
@@ -2703,6 +2775,8 @@ function{*} WAttrib(argv[argc])
 #ifdef Graphics3D
       int is_texture = 0;
       int texhandle = 0;
+      int rv, held;
+      wbp relit = NULL;         /* its lights changed, redraw it once */
 #endif                                  /* Graphics3D */
       OptTexWindow(w);
 
@@ -2778,8 +2852,36 @@ function{*} WAttrib(argv[argc])
                       */
 
 
+#ifdef Graphics3D
+                     /*
+                      * A light redraws a window that is not buffered.
+                      * Several lights in one call redraw it once, after
+                      * the last of them.
+                      */
+                     held = 0;
+                     if (w->context->is_3D &&
+                         w->window->buffermode == IMMEDIATE3D &&
+                         StrLen(sbuf) > 5 &&
+                         !strncmp(StrLoc(sbuf), "light", 5)) {
+                        if (relit && relit->window != w->window) {
+                           redraw3D(relit);
+                           relit = NULL;
+                           }
+                        held = 1;
+                        w->window->buffermode = BUFFERED3D;
+                        }
+                     rv = wattrib(w, StrLoc(sbuf), StrLen(sbuf),
+                                  &sbuf2, answer, sizeof answer);
+                     if (held) {
+                        w->window->buffermode = IMMEDIATE3D;
+                        if (rv == Succeeded) relit = w;
+                        }
+                     if (rv == RunError && relit) redraw3D(relit);
+                     switch (rv) {
+#else                                   /* Graphics3D */
                      switch (wattrib(w, StrLoc(sbuf), StrLen(sbuf),
                                      &sbuf2, answer, sizeof answer)) {
+#endif                                  /* Graphics3D */
                      case Failed:
                         /*
                          * Mark the attribute so we don't produce a result
@@ -2834,7 +2936,7 @@ function{*} WAttrib(argv[argc])
                       stmp2 = stmp + StrLen(sbuf); stmp < stmp2; stmp++)
                      if (*stmp == '=') break;
                   if (stmp < stmp2)
-                     StrLen(sbuf) = stmp - StrLoc(sbuf);
+                     SetStrLen(sbuf, stmp - StrLoc(sbuf));
 #ifdef Graphics3D
                   if (is_texture) {
 
@@ -2879,6 +2981,12 @@ function{*} WAttrib(argv[argc])
                   }
                }
             }
+#ifdef Graphics3D
+         if (relit) {
+            redraw3D(relit);
+            relit = NULL;
+            }
+#endif                                  /* Graphics3D */
          }
       fail;
       }
@@ -3424,8 +3532,7 @@ function{0,1} WinColorDialog(argv[argc])
       if (parsecolor(w, s, &r, &g, &b, &a) == Failed) fail;
 
       if (nativecolordialog(w, r, g, b, buf) == NULL) fail;
-      StrLoc(result) = alcstr(buf, strlen(buf));
-      StrLen(result) = strlen(buf);
+      MakeStr(alcstr(buf, strlen(buf)), strlen(buf), &result);
       return result;
       }
 end
@@ -3453,11 +3560,9 @@ function{0,2} WinFontDialog(argv[argc])
       parsefont(s, buf, &flags, &fheight, &t);
 
       if (nativefontdialog(w, buf, flags, fheight, colr) == Failed) fail;
-      StrLoc(result) = alcstr(buf, strlen(buf));
-      StrLen(result) = strlen(buf);
+      MakeStr(alcstr(buf, strlen(buf)), strlen(buf), &result);
       suspend result;
-      StrLoc(result) = alcstr(colr, strlen(colr));
-      StrLen(result) = strlen(colr);
+      MakeStr(alcstr(colr, strlen(colr)), strlen(colr), &result);
       return result;
       }
 end
@@ -3545,8 +3650,7 @@ function{0,1} WinOpenDialog(argv[argc])
       if ((tmpstr = nativefiledialog(w, s1, s2, s3, s4, i, j, 0)) == NULL)
          fail;
       len = strlen(tmpstr);
-      StrLoc(result) = tmpstr;
-      StrLen(result) = len;
+      MakeStr(tmpstr, len, &result);
       return result;
       }
 end
@@ -3608,8 +3712,7 @@ function{0,1} WinSelectDialog(argv[argc])
       if (tmpstr == NULL) fail;
       free(s2);
       len = strlen(tmpstr);
-      StrLoc(result) = alcstr(tmpstr, len);
-      StrLen(result) = len;
+      MakeStr(alcstr(tmpstr, len), len, &result);
       return result;
       }
 end
@@ -3695,8 +3798,7 @@ function{0,1} WinSaveDialog(argv[argc])
       if ((tmpstr = nativefiledialog(w, s1, s2, s3, s4, i, j, 1)) == NULL)
          fail;
       len = strlen(tmpstr);
-      StrLoc(result) = alcstr(tmpstr, len);
-      StrLen(result) = len;
+      MakeStr(alcstr(tmpstr, len), len, &result);
       return result;
       }
 end

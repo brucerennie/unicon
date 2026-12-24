@@ -22,7 +22,7 @@
       if (str_s == NULL) str_s = "";                 \
       int len = strlen(str_s);                       \
       StrLoc(d) = alcstr(str_s, len);                \
-      StrLen(d) = len;                               \
+      SetStrLen(d, len);                             \
 } while (0)
 
 /*
@@ -741,7 +741,7 @@ void stat2rec(
 #endif                                  /* NT */
 
    StrLoc((*rp)->fields[2]) = alcstr(mode, 10);
-   StrLen((*rp)->fields[2]) = 10;
+   SetStrLen((*rp)->fields[2], 10);
 
 #if NT
    (*rp)->fields[4] = (*rp)->fields[5] = emptystr;
@@ -761,7 +761,7 @@ void stat2rec(
       user = pw->pw_name;
       }
    StrLoc((*rp)->fields[4]) = alcstr(user, strlen(user));
-   StrLen((*rp)->fields[4]) = strlen(user);
+   SetStrLen((*rp)->fields[4], strlen(user));
 
    getgrgid_r(st->st_gid, &grbuf, buf, 4096, &gr);
    if (gr == 0){
@@ -772,7 +772,7 @@ void stat2rec(
       group = gr->gr_name;
       }
    StrLoc((*rp)->fields[5]) = alcstr(group, strlen(group));
-   StrLen((*rp)->fields[5]) = strlen(group);
+   SetStrLen((*rp)->fields[5], strlen(group));
 #endif                                  /* NT */
 
 }
@@ -929,8 +929,7 @@ dptr rec_structor(char *name)
    /*
     * called rec_structor on something else ?! try globals...
     */
-   StrLoc(s) = name;
-   StrLen(s) = strlen(name);
+   MakeStr(name, strlen(name), &s);
    for (i = 0; i < n_globals; ++i)
       if (eq(&s, &gnames[i])) {
          if (is:proc(globals[i]))
@@ -1319,7 +1318,7 @@ int filepeek_yes(int truth, dptr rv)
       return FILEPEEK_OK;
       }
    Protect(StrLoc(*rv) = alcstr("yes", 3), return FILEPEEK_ERR);
-   StrLen(*rv) = 3;
+   SetStrLen(*rv, 3);
    return FILEPEEK_OK;
 }
 
@@ -1380,7 +1379,7 @@ int filepeek_snapshot(const struct filepeek_field *tab, void *h, dptr rv)
          continue;
       n = (word)strlen(tab[i].name);
       Protect(StrLoc(key) = alcstr(tab[i].name, n), return FILEPEEK_ERR);
-      StrLen(key) = n;
+      SetStrLen(key, n);
       if (filepeek_tblput(&BlkLoc(tbl), &key, &val) != FILEPEEK_OK)
          return FILEPEEK_ERR;
       }
@@ -1427,7 +1426,7 @@ int filepeek_key_nth_tab(const struct filepeek_field *tab, void *h,
       if (rc == FILEPEEK_OK) {
          n = (word)strlen(name);
          Protect(StrLoc(*key) = alcstr(name, n), return -1);
-         StrLen(*key) = n;
+         SetStrLen(*key, n);
          return i;
          }
       if (rc == FILEPEEK_ERR)
@@ -1457,7 +1456,7 @@ int filepeek_key_nth(void *h, int i,
       if (rc == FILEPEEK_OK) {
          n = (word)strlen(name);
          Protect(StrLoc(*key) = alcstr(name, n), return -1);
-         StrLen(*key) = n;
+         SetStrLen(*key, n);
          return i;
          }
       if (rc == FILEPEEK_ERR)
@@ -1482,7 +1481,7 @@ int filepeek_list_putstr(dptr lst, char *s, word n)
       return FILEPEEK_FAIL;
    elem = emptystr;
    Protect(StrLoc(elem) = alcstr(s, n), return FILEPEEK_ERR);
-   StrLen(elem) = n;
+   SetStrLen(elem, n);
    c_put(lst, &elem);
    return FILEPEEK_OK;
 }
@@ -3090,22 +3089,22 @@ static int sockg_proto(void *h, dptr rv)
 {
    int fd = sock_peek_fd(h);
    struct sock_meta *m;
-   int proto;
-   unsigned int len;
 
    m = sock_meta_get(fd, 0);
    if (m != NULL && m->proto >= 0) {
       MakeInt(m->proto, rv);
       return FILEPEEK_OK;
       }
-#ifdef SO_PROTOCOL
-   proto = 0;
-   len = sizeof(proto);
+#host #ifdef SO_PROTOCOL
+   {
+   int proto = 0;
+   unsigned int len = sizeof(proto);
    if (getsockopt(fd, SOL_SOCKET, SO_PROTOCOL, (char *)&proto, &len) == 0) {
       MakeInt(proto, rv);
       return FILEPEEK_OK;
       }
-#endif                                  /* SO_PROTOCOL */
+   }
+#host #endif
    return FILEPEEK_FAIL;
 }
 
@@ -3300,7 +3299,7 @@ int sock_wait_readable(int s, int timeout)
  */
 static int sock_connect_sa(int s, struct sockaddr *sa, int len, int timeout)
 {
-   int rc, saveflags;
+   int rc, saveflags = 0;
 
    if (timeout > 0) {
 #if UNIX
@@ -3786,66 +3785,21 @@ ip_version(const char *src) {
 
 
 /*
- * Although this function is named "listen", it opens all incoming sockets,
- * including UDP sockets and non-blocking "listener" sockets on which a
- * later select() may turn up an accept.
+ * sock_new_listener() - make the socket that sock_listen() listens on:
+ * bind it, apply the attributes and, for TCP, listen.  parallel means
+ * that an earlier listener on the same address stays open beside it.
+ * Returns the socket, or 0 with the reason in errno or &errortext.
  */
-int sock_listen(char *addr, int sock_type, int keep_listener, int af_fam,
-                dptr attr, int nattr)
+static int sock_new_listener(char *addr, int sock_type, int af_fam,
+                             int parallel, dptr attr, int nattr)
 {
-  int fd, s, len, ipproto = 0, stype, sproto, rc;
-   struct addrinfo *res0, *res;
-   struct sockaddr *sa;
-   unsigned int fromlen;
-   struct sockaddr_storage from;
-   int created = 0, uncached = 0, parallel = 0, retried = 0;
-   int accept_attrs = 0;
-   int has_attrs = sock_open_has_attrs(attr, nattr);
-   int is_dgram_or_raw = (sock_type == SOCK_T_DGRAM ||
-                          sock_type == SOCK_T_RAW);
-   char key[BUFSIZ + 32];
-
-   /*
-    * The listener cache is keyed by the address, the socket type and the
-    * family asked for: a UDP open of a port must not get the TCP listener
-    * on it, nor an IPv6 open the IPv4 one.
-    */
-   snprintf(key, sizeof(key), "%s|%d|%d", addr, sock_type, af_fam);
-
-again:
-   created = 0;
-   uncached = 0;
-
-   /*
-    * Cache hit with no socket attributes: pure File alias of the
-    * shared listener (owner refcount).  Cache hit with attributes:
-    * release the pin and create an independent socket so join/leave/
-    * ttl/iface/etc. cannot retune earlier aliases (reuseaddr lets the
-    * second bind succeed).  sock_get pins until claim/release below.
-    * After a failed claim (entry closing under us), retried!=0 forces
-    * a fresh create rather than failing open().
-    */
-   /*
-    * A TCP accept ("na") on a cached listener accepts on it and applies
-    * the attributes to the new connection instead: a second listening
-    * socket would only take a share of the connections, or fail to bind
-    * beside a listener without reuseport.
-    */
-   s = sock_get(key);
-   accept_attrs = (s >= 0 && has_attrs && !retried &&
-                   !is_dgram_or_raw && !keep_listener);
-   if (s >= 0 && (has_attrs || retried) && !accept_attrs) {
-      sock_release(s);
-      parallel = 1;
-      s = -1;
-      }
-
-   if (s < 0) {
+     int s, rc, len, ipproto = 0, stype, sproto;
+     struct addrinfo *res0, *res;
+     struct sockaddr *sa;
      char *p, *mcsrc, fname[BUFSIZ], group[INET6_ADDRSTRLEN];
      char srcbuf[INET6_ADDRSTRLEN];
      int on, is_mc = 0, bind_err = 0, joins = sock_open_joins(attr, nattr);
      int only6 = 0;
-     created = 1;
 
      /*
       * If the first argument is just a name, it's a unix domain socket.
@@ -4079,52 +4033,118 @@ again:
          sa = (struct sockaddr*) &saddr_un;
 #endif                                  /* UNIX */
          if (bind(s, sa, len) < 0) {
+           sock_close(s);
            return 0;
          }
       }
-      /*
-       * Cache only after listen() succeeds (below).  Putting a bound
-       * but non-listening socket in the map left later opens stuck on
-       * a failed listener.
-       */
-   }
-   /*
-    * Cached listeners are already pinned by sock_get.  Newly created
-    * sockets are not in the map yet, so close cannot race listen.
-    */
-   if (!is_dgram_or_raw) {
-     if (listen(s, SOMAXCONN) < 0) {
-       /*
-        * Not yet in sock_map when created==1, so a failed listen cannot
-        * leave a stale cached descriptor.
-        */
+
+     if (sock_type == SOCK_T_STREAM && listen(s, SOMAXCONN) < 0) {
 #if NT
-       if (errno == 0) {
-          int wsa = WSAGetLastError();
-          if (wsa != 0)
-             errno = wsa;
-          }
+        if (errno == 0) {
+           int wsa = WSAGetLastError();
+           if (wsa != 0)
+              errno = wsa;
+           }
 #endif                                  /* NT */
-       if (created)
-          sock_close(s);
-       else
-          sock_release(s);
-       return 0;
-       }
-     }
+        sock_close(s);
+        return 0;
+        }
+     return s;
+}
+
+/*
+ * Although this function is named "listen", it opens all incoming sockets,
+ * including UDP sockets and non-blocking "listener" sockets on which a
+ * later select() may turn up an accept.
+ */
+int sock_listen(char *addr, int sock_type, int keep_listener, int af_fam,
+                dptr attr, int nattr)
+{
+   int fd, s;
+   unsigned int fromlen;
+   struct sockaddr_storage from;
+   int created = 0, uncached = 0, parallel = 0, retried = 0;
+   int accept_attrs = 0;
+   int has_attrs = sock_open_has_attrs(attr, nattr);
+   int is_dgram_or_raw = (sock_type == SOCK_T_DGRAM ||
+                          sock_type == SOCK_T_RAW);
+   char name[BUFSIZ], key[BUFSIZ + 32];
+
+   /* a collection while this thread waits below may move addr's string */
+   SAFE_strncpy(name, addr, sizeof(name));
+
+   /*
+    * The listener cache is keyed by the address, the socket type and the
+    * family asked for: a UDP open of a port must not get the TCP listener
+    * on it, nor an IPv6 open the IPv4 one.
+    */
+   snprintf(key, sizeof(key), "%s|%d|%d", name, sock_type, af_fam);
+
+again:
+   created = 0;
+   uncached = 0;
+
+   /*
+    * Cache hit with no socket attributes: pure File alias of the
+    * shared listener (owner refcount).  Cache hit with attributes:
+    * release the pin and create an independent socket so join/leave/
+    * ttl/iface/etc. cannot retune earlier aliases (reuseaddr lets the
+    * second bind succeed).  sock_get pins until claim/release below.
+    * After a failed claim (entry closing under us), retried!=0 forces
+    * a fresh create rather than failing open().
+    */
+   /*
+    * A TCP accept ("na") on a cached listener accepts on it and applies
+    * the attributes to the new connection instead: a second listening
+    * socket would only take a share of the connections, or fail to bind
+    * beside a listener without reuseport.
+    */
+   s = sock_get(key);
+   accept_attrs = (s >= 0 && has_attrs && !retried &&
+                   !is_dgram_or_raw && !keep_listener);
+   if (s >= 0 && (has_attrs || retried) && !accept_attrs) {
+      sock_release(s);
+      parallel = 1;
+      s = -1;
+      }
+
+   if (s < 0) {
+      /*
+       * Of several threads that open one address at once, one makes the
+       * listener and the others wait for it and share it.
+       */
+      if (!parallel) {
+         MUTEX_LOCKID_CONTROLLED(MTX_SOCK_OPEN);
+         if ((s = sock_get(key)) >= 0) {
+            MUTEX_UNLOCKID(MTX_SOCK_OPEN);
+            sock_release(s);
+            goto again;
+            }
+         }
+      s = sock_new_listener(name, sock_type, af_fam, parallel, attr, nattr);
+      if (s <= 0) {
+         if (!parallel)
+            MUTEX_UNLOCKID(MTX_SOCK_OPEN);
+         return 0;
+         }
+      created = 1;
+      }
 
    if (created) {
       int put;
       /*
-       * Another thread may have registered the same address first
-       * (SO_REUSEADDR).  For a plain open (no attrs), drop our socket
-       * and use the cached listener.  When this open requested socket
-       * attributes (parallel), keep our configured socket uncached so
-       * those attrs stay independent of the cached aliases.
+       * Cached only now that it listens.  A retry can still find that
+       * another thread registered the address first.  For a plain open
+       * (no attrs), drop our socket and use the cached listener.  When
+       * this open requested socket attributes (parallel), keep our
+       * configured socket uncached so those attrs stay independent of
+       * the cached aliases.
        * Cache full (-1): keep this listener uncached rather than
        * closing a valid socket.
        */
       put = sock_put(key, s);
+      if (!parallel)
+         MUTEX_UNLOCKID(MTX_SOCK_OPEN);
       if (put == 0) {
          if (parallel || has_attrs)
             uncached = 1;
@@ -4715,10 +4735,10 @@ peek_again:
    {
       char *p = alcstr(buf, msglen);
       StrLoc((*rp)->fields[PMSG_MSG]) = p;
-      StrLen((*rp)->fields[PMSG_MSG]) = msglen;
+      SetStrLen((*rp)->fields[PMSG_MSG], msglen);
    }
    StrLoc((*rp)->fields[PMSG_TYPE]) = "data";
-   StrLen((*rp)->fields[PMSG_TYPE]) = 4;
+   SetStrLen((*rp)->fields[PMSG_TYPE], 4);
 
    if (s_type == SOCK_RAW && msglen >= 20 && ((buf[0] >> 4) & 0xf) == 4) {
       char ip[INET_ADDRSTRLEN];
@@ -5262,6 +5282,9 @@ static void ssh_clear_file_state(struct SSHfile *sshf)
       free(sshf->cbs);
       sshf->cbs = NULL;
       }
+   free(sshf->rbuf);
+   sshf->rbuf = NULL;
+   sshf->rpos = sshf->rlen = 0;
 }
 
 /*
@@ -5415,6 +5438,60 @@ int ssh_pump_timed(struct SSHfile *sshf, int timeout, int want)
       }
 }
 
+#define SSH_SFTP_MAX 32768      /* bytes per sftp_read() or sftp_write() */
+
+/*
+ * ssh_sftp_read() - read n bytes from an SFTP file, fewer only at its
+ * end.  Each request to the server is a round trip, so data is read
+ * ahead: a line read asks for one byte at a time.  Returns as
+ * ssh_chan_read() does.
+ */
+static int ssh_sftp_read(struct SSHfile *sshf, char *buf, int n)
+{
+   int copied = 0, take, rc;
+
+   if (sshf->rbuf == NULL &&
+       (sshf->rbuf = malloc(SSH_SFTP_MAX)) == NULL)
+      return -1;
+   while (copied < n) {
+      if (sshf->rpos == sshf->rlen) {
+         sshf->rpos = sshf->rlen = 0;
+         rc = sftp_read(sshf->sfile, sshf->rbuf, SSH_SFTP_MAX);
+         if (rc < 0 && copied == 0)
+            return -1;                  /* caller sets &errortext after INC */
+         if (rc <= 0)
+            break;
+         sshf->rlen = rc;
+         }
+      take = sshf->rlen - sshf->rpos;
+      if (take > n - copied)
+         take = n - copied;
+      memcpy(buf + copied, sshf->rbuf + sshf->rpos, take);
+      sshf->rpos += take;
+      copied += take;
+      }
+   sshf->bytesread += copied;
+   return copied;
+}
+
+/*
+ * ssh_sftp_tell() - the offset of the next byte the program reads or
+ * writes, which is before the server's when data was read ahead.
+ */
+uword ssh_sftp_tell(struct SSHfile *sshf)
+{
+   return (uword)sftp_tell64(sshf->sfile) - (sshf->rlen - sshf->rpos);
+}
+
+/*
+ * ssh_sftp_seek() - move to an offset, dropping data read ahead.
+ */
+int ssh_sftp_seek(struct SSHfile *sshf, uword pos)
+{
+   sshf->rpos = sshf->rlen = 0;
+   return sftp_seek64(sshf->sfile, pos);
+}
+
 /*
  * ssh_chan_read() - read up to n stdout bytes out of the queue,
  * pumping the wire as needed.  Returns the byte count, 0 at EOF,
@@ -5434,15 +5511,10 @@ int ssh_chan_read(struct SSHfile *sshf, char *buf, int n, int block)
 
    if (sshf->sfile != NULL) {
       /*
-       * SFTP regular file: raw sftp_read.  Caller is responsible for
-       * DEC_NARTHREADS around this (same as other blocking SSH I/O).
+       * SFTP regular file.  Caller is responsible for DEC_NARTHREADS
+       * around this (same as other blocking SSH I/O).
        */
-      rc = sftp_read(sshf->sfile, buf, n);
-      if (rc < 0)
-         return -1;                     /* caller sets &errortext after INC */
-      if (rc > 0)
-         sshf->bytesread += rc;
-      return rc;                        /* 0 == EOF */
+      return ssh_sftp_read(sshf, buf, n);       /* 0 == EOF */
       }
 
    if (sshf->q_stdout == 0) {
@@ -5502,7 +5574,7 @@ void ssh_drain_stderr(struct SSHfile *sshf, dptr d)
       if (ck->tag == SSH_CHUNK_STDERR)
          total += ck->len;
 
-   StrLen(*d) = total;
+   SetStrLen(*d, total);
    if (total == 0) {
       StrLoc(*d) = "";
       return;
@@ -5547,7 +5619,7 @@ static int ssh_peek_stderr(struct SSHfile *sshf, dptr d)
    if (total == 0)
       return FILEPEEK_FAIL;
    Protect(StrLoc(*d) = alcstr(NULL, total), return FILEPEEK_ERR);
-   StrLen(*d) = total;
+   SetStrLen(*d, total);
    p = StrLoc(*d);
    for (ck = sshf->qhead; ck != NULL; ck = ck->next)
       if (ck->tag == SSH_CHUNK_STDERR) {
@@ -5579,7 +5651,7 @@ static int ssh_peek_alcstr(char *s, dptr rv)
       return FILEPEEK_FAIL;
    n = (word)strlen(s);
    Protect(StrLoc(*rv) = alcstr(s, n), return FILEPEEK_ERR);
-   StrLen(*rv) = n;
+   SetStrLen(*rv, n);
    return FILEPEEK_OK;
 }
 
@@ -6386,6 +6458,17 @@ struct SSHfile *create_ssh_session(char *fnamestr, dptr attr, int n,
       int strict = 1;                   /* StrictHostKeyChecking yes */
       ssh_options_set(sess, SSH_OPTIONS_STRICTHOSTKEYCHECK, &strict);
       }
+#passthru #if LIBSSH_VERSION_INT >= SSH_VERSION_INT(0, 8, 0)
+   {
+   /*
+    * An SFTP request is sent in more than one piece and waits for its
+    * answer.  Nagle's algorithm would hold the last piece back until
+    * the server's delayed acknowledgment, 40 ms or more each time.
+    */
+   int nodelay = 1;
+   ssh_options_set(sess, SSH_OPTIONS_NODELAY, &nodelay);
+   }
+#passthru #endif
 
    sshf = malloc(sizeof(struct SSHfile));
    if (sshf == NULL) {
@@ -6603,8 +6686,6 @@ void ssh_close_file(struct SSHfile *sshf)
    ssh_free_file_state(sshf);
 }
 
-#define SSH_SFTP_WRITE_MAX 32768   /* bytes per sftp_write() */
-
 /*
  * ssh_file_write() - write all n bytes to an SSH channel or SFTP file.
  * Retries short writes.  Returns n on success, or -1 with &errortext set.
@@ -6621,6 +6702,11 @@ int ssh_file_write(struct SSHfile *sshf, char *s, word n)
    if (n == 0)
       return 0;
    if (sshf->sfile != NULL) {
+      if (sshf->rpos < sshf->rlen &&
+          ssh_sftp_seek(sshf, ssh_sftp_tell(sshf)) < 0) {
+         set_ssh_errortext(sshf->sess, 1335);
+         return -1;
+         }
       DEC_NARTHREADS;
       while (total < n) {
          /*
@@ -6629,8 +6715,8 @@ int ssh_file_write(struct SSHfile *sshf, char *s, word n)
           * large write itself.  32 KB is the size every server takes.
           */
          chunk = n - total;
-         if (chunk > SSH_SFTP_WRITE_MAX)
-            chunk = SSH_SFTP_WRITE_MAX;
+         if (chunk > SSH_SFTP_MAX)
+            chunk = SSH_SFTP_MAX;
          rc = sftp_write(sshf->sfile, s + total, (size_t)chunk);
          if (rc < 0) {
             INC_NARTHREADS_CONTROLLED;
@@ -7084,24 +7170,24 @@ static void sftp2rec(sftp_attributes at, struct descrip *dp,
       if (at->owner != NULL) {
          Protect(StrLoc((*rp)->fields[4]) = alcstr(at->owner, strlen(at->owner)),
                  fatalerr(0,NULL));
-         StrLen((*rp)->fields[4]) = strlen(at->owner);
+         SetStrLen((*rp)->fields[4], strlen(at->owner));
          }
       else {
          char b[32];
          snprintf(b, sizeof(b), "%lu", (unsigned long)at->uid);
          Protect(StrLoc((*rp)->fields[4]) = alcstr(b, strlen(b)), fatalerr(0,NULL));
-         StrLen((*rp)->fields[4]) = strlen(b);
+         SetStrLen((*rp)->fields[4], strlen(b));
          }
       if (at->group != NULL) {
          Protect(StrLoc((*rp)->fields[5]) = alcstr(at->group, strlen(at->group)),
                  fatalerr(0,NULL));
-         StrLen((*rp)->fields[5]) = strlen(at->group);
+         SetStrLen((*rp)->fields[5], strlen(at->group));
          }
       else {
          char b[32];
          snprintf(b, sizeof(b), "%lu", (unsigned long)at->gid);
          Protect(StrLoc((*rp)->fields[5]) = alcstr(b, strlen(b)), fatalerr(0,NULL));
-         StrLen((*rp)->fields[5]) = strlen(b);
+         SetStrLen((*rp)->fields[5], strlen(b));
          }
       }
    /* times (fields 8,9,10): SFTP carries atime/mtime; no ctime */
@@ -7131,7 +7217,7 @@ static void sftp2rec(sftp_attributes at, struct descrip *dp,
       if (m & 02)   mode[8] = 'w';
       if (m & 01)   mode[9] = 'x';
       Protect(StrLoc((*rp)->fields[2]) = alcstr(mode, 10), fatalerr(0,NULL));
-      StrLen((*rp)->fields[2]) = 10;
+      SetStrLen((*rp)->fields[2], 10);
       }
 }
 
@@ -7304,7 +7390,7 @@ void catstrs(char **ptrs, dptr d)
    if (nmem > 0)
       *--p = 0;
 
-   StrLen(*d) = DiffPtrs(p,StrLoc(*d));
+   SetStrLen(*d, DiffPtrs(p,StrLoc(*d)));
    n = DiffPtrs(p,strfree);             /* note the deallocation */
    EVStrAlc(n);
    strtotal += n;
@@ -7382,10 +7468,12 @@ dptr make_host_from_addrinfo(char *name, struct addrinfo *res0,  dptr result)
    result->dword = D_Record;
    result->vword.bptr = (union block *)rp;
 
-   if (res0->ai_canonname)
+   if (res0->ai_canonname) {
       String(rp->fields[0], res0->ai_canonname);
-   else
+      }
+   else {
       String(rp->fields[0], name);
+      }
 
    String(rp->fields[1], name);
 
@@ -7487,7 +7575,7 @@ dptr make_host_from_addrinfo(char *name, struct addrinfo *res0,  dptr result)
      }
 
    *--p = 0;
-   StrLen(rp->fields[2]) = DiffPtrs(p,StrLoc(rp->fields[2]));
+   SetStrLen(rp->fields[2], DiffPtrs(p,StrLoc(rp->fields[2])));
    n = DiffPtrs(p,strfree);             /* note the deallocation */
    EVStrAlc(n);
    strtotal += n;
@@ -7534,7 +7622,7 @@ dptr make_host(struct hostent *hs,  dptr result)
    }
    *--p = 0;
 
-   StrLen(rp->fields[2]) = DiffPtrs(p,StrLoc(rp->fields[2]));
+   SetStrLen(rp->fields[2], DiffPtrs(p,StrLoc(rp->fields[2])));
    n = DiffPtrs(p,strfree);             /* note the deallocation */
    EVStrAlc(n);
    strtotal += n;
@@ -7588,8 +7676,21 @@ dptr calliconproc(struct descrip proc, dptr args, int nargs)
    dptr dp, ret = NULL;
    dptr saved_xargp;
    word saved_xnargs, saved_lastop;
-   word callproc[100];
+   word callbuf[100], *callproc = callbuf;
    CURTSTATE_AND_CE();
+
+   /*
+    * Each argument takes one instruction of at most two words.  In the
+    * library, a call that an error ends at its boundary frees the
+    * memory (embed_callmem()).
+    */
+   if (nargs > 40 &&
+#ifdef UniconLibrary
+       (callproc = embed_callmem((nargs + 10) * 3 * sizeof(word))) == NULL)
+#else                                   /* UniconLibrary */
+       (callproc = malloc((nargs + 10) * 3 * sizeof(word))) == NULL)
+#endif                                  /* UniconLibrary */
+      fatalerr(305, NULL);
 
    saved_sp = sp;
    /* the caller's operation and arguments, for a traceback */
@@ -7646,6 +7747,12 @@ dptr calliconproc(struct descrip proc, dptr args, int nargs)
    xnargs = saved_xnargs;
    lastop = saved_lastop;
 
+   if (callproc != callbuf)
+#ifdef UniconLibrary
+      embed_callfree(callproc);
+#else                                   /* UniconLibrary */
+      free(callproc);
+#endif                                  /* UniconLibrary */
    return ret;
 }
 
@@ -7728,7 +7835,7 @@ struct descrip register_sig(int sig, struct descrip handler)
    struct descrip old;
 
 #ifdef MultiProgram
-   curpstate->signal = 0;
+   ATOMIC_STORE(curpstate->signal, 0);
    ATOMIC_AND(curpstate->attention, ~ATTN_SIGNAL);
 #endif                                  /* MultiProgram */
    MUTEX_LOCKID(MTX_HANDLERS);
@@ -7775,8 +7882,7 @@ static void call_trap(struct descrip proc, int sig)
    tended struct descrip result;
 
    p = si_i2s(signalnames, sig);
-   StrLen(val) = strlen(p);
-   StrLoc(val) = p;
+   MakeStr(p, strlen(p), &val);
    (void) calliconproc_into(proc, &val, 1, &result);
 }
 
@@ -7790,7 +7896,7 @@ void signal_dispatcher(int sig)
 
    proc = handlers[sig];
 #ifdef MultiProgram
-   curpstate->signal = 0;
+   ATOMIC_STORE(curpstate->signal, 0);
    ATOMIC_AND(curpstate->attention, ~ATTN_SIGNAL);
 #endif                                  /* MultiProgram */
 
@@ -7807,7 +7913,7 @@ void signal_dispatcher(int sig)
           * report the signal back to its parent.  The signal number is
           * stored first; the bit publishes it to the interpreter loop.
           */
-         curpstate->signal = sig;
+         ATOMIC_STORE(curpstate->signal, sig);
          ATOMIC_OR(curpstate->attention, ATTN_SIGNAL);
          errno = saved_errno;
          return;
@@ -7920,8 +8026,15 @@ void run_pending_traps(void)
       MUTEX_UNLOCKID(MTX_HANDLERS);
 
       /* trap(sig, &null) since the signal arrived drops it. */
-      if (!is:null(proc))
+      if (!is:null(proc)) {
+#ifdef UniconLibrary
+         embed_trap(sig, 1);
+#endif                                  /* UniconLibrary */
          call_trap(proc, sig);
+#ifdef UniconLibrary
+         embed_trap(sig, 0);
+#endif                                  /* UniconLibrary */
+         }
 
       MUTEX_LOCKID(MTX_HANDLERS);
       running[sig] = 0;
@@ -7940,6 +8053,38 @@ void run_pending_traps(void)
 #endif                                  /* MultiProgram */
       }
 }
+
+#ifdef UniconLibrary
+/*
+ * trap_abandon - the trap() handler of sig, which run_pending_traps()
+ *  started in this thread, was ended by an error or exit() that went
+ *  back to a library call's boundary.  Let the signal's handler run
+ *  again, at the next boundary if the signal came meanwhile.
+ */
+void trap_abandon(int sig)
+{
+   int again;
+#ifdef MultiProgram
+   struct progstate *ps = curpstate;
+   AtomicInt *pending = ps->Trap_pending;
+   int *running = ps->Trap_running;
+#else                                   /* MultiProgram */
+   AtomicInt *pending = trap_pending;
+   int *running = trap_running;
+#endif                                  /* MultiProgram */
+
+   MUTEX_LOCKID(MTX_HANDLERS);
+   running[sig] = 0;
+   again = ATOMIC_LOAD(pending[sig]);
+   MUTEX_UNLOCKID(MTX_HANDLERS);
+   if (again)
+#ifdef MultiProgram
+      ATOMIC_OR(ps->attention, ATTN_TRAP);
+#else                                   /* MultiProgram */
+      ATOMIC_OR(traps_attention, 1);
+#endif                                  /* MultiProgram */
+}
+#endif                                  /* UniconLibrary */
 
 #if UNIX
 /*
@@ -8005,7 +8150,7 @@ static int trap_fd_wait(dptr f, int raw, int events, long *limit)
 
    for (;;) {
       /* A handler run below may have closed f, then removed itself. */
-      status = BlkD(*f,File)->status;
+      status = LOAD_FLAGS(BlkD(*f,File)->status);
       if (!(status & ((in ? Fs_Read : Fs_Write) | Fs_Socket)))
          return -1;                     /* closed */
       if (!ATOMIC_LOAD(traps_set))
@@ -8189,7 +8334,7 @@ static dptr u_read_file(dptr f, int n, int fstatus, dptr d)
       if (nheld > 0) {
          if ((StrLoc(*d) = alcstr(held, nheld)) == NULL)
             ReturnErrNum(306, 0);
-         StrLen(*d) = nheld;
+         SetStrLen(*d, nheld);
          return d;
          }
       }
@@ -8205,7 +8350,7 @@ static dptr u_read_file(dptr f, int n, int fstatus, dptr d)
       int err;
       if (buf == NULL)
          ReturnErrNum(306, 0);
-      StrLen(*d) = 0;
+      SetStrLen(*d, 0);
 #if HAVE_LIBSSH
       if (fstatus & Fs_SSH) {
          struct SSHfile *sshf;
@@ -8280,7 +8425,7 @@ static dptr u_read_file(dptr f, int n, int fstatus, dptr d)
       free(buf);
       if (tally <= 0)
          return 0;
-      StrLen(*d) = tally;
+      SetStrLen(*d, tally);
       }
    else {
       /* Read as much as we can without blocking, in chunks of 1536 bytes */
@@ -8289,8 +8434,7 @@ static dptr u_read_file(dptr f, int n, int fstatus, dptr d)
       word ssh_mtx = 0;
       int ssh_have_mtx = 0;
 #endif                                  /* HAVE_LIBSSH && Concurrent */
-      StrLoc(*d) = strfree;
-      StrLen(*d) = 0;
+      MakeStr(strfree, 0, d);
 #if HAVE_LIBSSH && defined(Concurrent)
       if (fstatus & Fs_SSH) {
          ssh_mtx = BlkD(*f,File)->mutexid;
@@ -8562,7 +8706,7 @@ tryagain:
             tally = pend_n;
 chunk_done:
          total += tally;
-         StrLen(*d) = total;
+         SetStrLen(*d, total);
          if (tally < bufsize) {
             /* We're done; return unused storage */
             nbytes = DiffPtrs(StrLoc(*d) + total, strfree);
@@ -8610,6 +8754,33 @@ void dup_fds(dptr d_stdin, dptr d_stdout, dptr d_stderr)
       dup2(IntVal(*d_stderr), 2);
       }
 }
+
+#if NT
+/*
+ * The Windows handle of d, a file or an integer file descriptor as for
+ * dup_fds(), for a child process to have as its standard input, output
+ * or error, or -1 if there is none.
+ */
+word win_std_handle(dptr d)
+{
+   int fd;
+   word h;
+
+   if (is:file(*d)) {
+      fd = get_fd(*d, 0);
+      if (fd >= 0 && (BlkD(*d,File)->status & Fs_Socket))
+         return (word)fd;
+      }
+   else if (is:integer(*d))
+      fd = IntVal(*d);
+   else
+      return -1;
+   if (fd < 0)
+      return -1;
+   h = (word)_get_osfhandle(fd);
+   return h < 0 ? -1 : h;               /* -2: no handle behind fd */
+}
+#endif                                  /* NT */
 
 
 #ifdef Graphics

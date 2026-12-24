@@ -2004,6 +2004,13 @@ For a co-expression or list, integer attribute codes from
 \texttt{threadh.icn} query thread inbox/outbox sizes and query or set
 their limits and channel limits (see Chapter~8; requires Concurrent).
 Sizes are read-only; several limits may be set in one call.
+For a file, pipe, socket or messaging connection that is already open,
+\texttt{"unicode=yes"} and \texttt{"unicode=no"} turn the tagging of
+later reads as Unicode text on or off, as \texttt{open()} mode
+\texttt{"i"} does; the standard files are switched this way. For any
+other kind of file, or a closed one, \texttt{unicode=} is run-time
+error 174. The attribute is available when \texttt{\&features}
+includes \texttt{"Unicode"} (see UTR 25).
 
 \bigskip
 \hrule\vspace{0.1cm}
@@ -2016,6 +2023,23 @@ Sizes are read-only; several limits may be set in one call.
 \texttt{bal(c1,c2,c3,s,i1,i2)} generates the integer positions in
 \texttt{s} at which a member of \texttt{c1} in \texttt{s[i1:i2]} is
 balanced with respect to characters in \texttt{c2} and \texttt{c3}.
+
+\bigskip
+\hrule\vspace{0.1cm}
+\index{bytes}
+\noindent
+{\bf bytes(x) : string {\textbar} cset } \hfill {\bf byte view}
+
+\noindent
+\index{Unicode!byte view}\texttt{bytes(s)} produces the byte view of
+\texttt{s}: the same bytes without the Unicode tag, so that \texttt{*}
+and subscripting count bytes. \texttt{s} is converted as
+\texttt{string()} converts it and is not changed. \texttt{bytes(c)}
+produces the byte view of cset \texttt{c}, and is run-time error 205
+if \texttt{c} has a member above 255. \texttt{bytes()} exists in every
+build; where \texttt{\&features} does not include \texttt{"Unicode"}
+it produces its argument converted to a string, or the cset.
+See also \texttt{unicode()}.
 
 \bigskip
 \hrule\vspace{0.1cm}
@@ -2048,7 +2072,9 @@ between the current thread and thread {\textit TH}.
 
 \noindent
 \index{character}\texttt{char(i)} produces a string consisting of the
-character encoded by integer \texttt{i}.
+character encoded by integer \texttt{i}, from 0 to 255. The result is
+a single byte in every build; \texttt{uchar(i)} produces the character
+of a Unicode codepoint.
 
 \bigskip
 \hrule\vspace{0.1cm}
@@ -3069,6 +3095,8 @@ file-transform crypto handle. With UDP
 (\texttt{"nue"}~/~\texttt{"naue"}), encrypt means DTLS.\\
  \ \ \ \ \texttt{"h"\ \ \ \ } open an SSH client
 session (requires \texttt{libssh}; see Chapter~6)\\
+ \ \ \ \ \texttt{"i"\ \ \ \ }tag what is read
+as Unicode text (requires the Unicode feature; see UTR 25)\\
  \ \ \ \ \texttt{"m"\ \ \ \ }connect to a
 messaging server (HTTP, HTTPS, SMTP, POP, ...)\\
  \ \ \ \ \texttt{"o"\ \ \ \ }open an
@@ -3082,6 +3110,14 @@ with newlines translated\\
  \ \ \ \ \texttt{"u"\ \ \ \ }use a binary
 untranslated mode\\
  \ \ \ \ \texttt{"w"\ \ \ \ }write
+
+Mode \texttt{"i"} combines with the modes of files, compressed files,
+directories, pipes, sockets and messaging connections. A string read
+from such a file is tagged as Unicode text when it holds a multi-byte
+UTF-8 character, so that \texttt{*} and subscripting count characters;
+output is not affected. With a pseudo-terminal, a DBM database, an
+SSH session or a cryptographic handle \texttt{"i"} is run-time error
+209.
 
 Directories may only be opened for reading, and produce the names of all
 files, one per line. Pipes may be opened for reading or writing, but
@@ -3330,7 +3366,9 @@ facilities.
 
 \noindent
 \index{ordinal value}\texttt{ord(s)} produces the integer ordinal
-(value) of \texttt{s}, which must be of size 1.
+(value) of \texttt{s}, which must be of size 1. \texttt{s} must be a
+single byte in every build; \texttt{uord(s)} produces the codepoint of
+a Unicode character.
 
 \bigskip\hrule\vspace{0.1cm}
 \index{paramnames}
@@ -3361,6 +3399,22 @@ loaded using the \texttt{load()} function.
 \index{pipe()}\texttt{pipe()} creates a pipe and returns a list of two
 file objects. The first is for reading, the second is for writing. See
 also function \texttt{filepair()}.
+
+\bigskip\hrule\vspace{0.1cm}
+\index{PlayAudio}
+\noindent
+{\bf PlayAudio([w,] x, s, ...) : integer? } \hfill {\bf play sound}
+
+\noindent
+\texttt{PlayAudio(x, s, ...)} plays a sound and returns its number. \texttt{x}
+is the name of a WAV, Opus, Ogg Vorbis or MIDI file, or a list of samples from -1 to 1.
+The attributes are \texttt{loop=on} to play it over and over,
+\texttt{volume=} from 0 to 1, \texttt{pitch=} for how many times as fast
+it plays, \texttt{at=x,y,z} for its place in the scene of 3D window \texttt{w},
+\texttt{reach=} for the distance at which it is half as loud, 8 by default, and
+\texttt{rate=} for the samples a second of a list, 44100 by default. The function
+fails if the sound cannot be played, with the reason in \texttt{\&errortext}. Opus
+files need a Unicon whose \texttt{\&features} include \texttt{Opus audio}.
 
 \bigskip\hrule\vspace{0.1cm}
 \index{pop}
@@ -3834,6 +3888,16 @@ arguments are written to that file instead of \texttt{\&errout}. The
 program exit status indicates that an error has occurred.
 
 \bigskip\hrule\vspace{0.1cm}
+\index{StopAudio}
+\noindent
+{\bf StopAudio(i) : integer? } \hfill {\bf stop sound}
+
+\noindent
+\texttt{StopAudio(i)} stops sound \texttt{i}, a number that \texttt{PlayAudio()}
+returned, and fails if it has ended. \texttt{StopAudio()} stops all sounds that
+loop.
+
+\bigskip\hrule\vspace{0.1cm}
 \index{string}
 \noindent
 {\bf string(x) : string? } \hfill {\bf convert to string}
@@ -3960,6 +4024,36 @@ will lock it again.
 of \texttt{x}.
 
 \bigskip\hrule\vspace{0.1cm}
+\index{uchar}
+\noindent
+{\bf uchar(i) : string } \hfill {\bf encode Unicode character}
+
+\noindent
+\index{Unicode!character}\texttt{uchar(i)} produces the one-character
+string of Unicode codepoint \texttt{i}, encoded as UTF-8. \texttt{i}
+is from 0 to 16r10FFFF and not a surrogate (16rD800 to 16rDFFF); any
+other value is run-time error 205. The result is tagged as Unicode
+text when \texttt{i} is above 127. \texttt{uchar()} is available when
+\texttt{\&features} includes \texttt{"Unicode"} (see UTR 25).
+
+\bigskip\hrule\vspace{0.1cm}
+\index{unicode}
+\noindent
+{\bf unicode(x) : string {\textbar} cset } \hfill {\bf text view}
+
+\noindent
+\index{Unicode!text view}\texttt{unicode(s)} produces the text view
+of \texttt{s}: the same bytes, tagged as Unicode text when they hold a
+multi-byte UTF-8 character, so that \texttt{*}, subscripting, string
+scanning and the string functions count characters (codepoints).
+\texttt{s} is converted as \texttt{string()} converts it and is not
+changed; an ASCII string is produced as it is. \texttt{unicode(c)}
+produces the text view of cset \texttt{c}, whose members are
+codepoints and whose complement extends to 16r10FFFF.
+\texttt{bytes()} is the inverse. \texttt{unicode()} is available when
+\texttt{\&features} includes \texttt{"Unicode"} (see UTR 25).
+
+\bigskip\hrule\vspace{0.1cm}
 \index{unlock}
 \noindent
 {\bf unlock(x) : x } \hfill {\bf unlock mutex}
@@ -3968,6 +4062,18 @@ of \texttt{x}.
 \index{lock}\texttt{unlock(x)} unlocks the mutex \texttt{x} or the mutex
 associated with thread-safe object \texttt{x}. Unlocking a mutex that the
 current thread does not hold is run-time error 186.
+
+\bigskip\hrule\vspace{0.1cm}
+\index{uord}
+\noindent
+{\bf uord(s) : integer } \hfill {\bf Unicode codepoint}
+
+\noindent
+\index{Unicode!codepoint}\texttt{uord(s)} produces the codepoint of
+\texttt{s}, which must be exactly one well-formed UTF-8 character,
+tagged or not; any other string is run-time error 205.
+\texttt{uord(uchar(i))} is \texttt{i}. \texttt{uord()} is available
+when \texttt{\&features} includes \texttt{"Unicode"} (see UTR 25).
 
 \bigskip\hrule\vspace{0.1cm}
 \index{upto}
@@ -4004,6 +4110,18 @@ its value. The name \texttt{s} is searched for within co-expression
 \texttt{c}, starting with local variables \texttt{i} levels above the
 current procedure frame, and then among the global variables in the
 program that created \texttt{c}.
+
+\bigskip\hrule\vspace{0.1cm}
+\index{VAttrib}
+\noindent
+{\bf VAttrib(i, s, ...) : any? } \hfill {\bf attributes of a sound}
+
+\noindent
+\texttt{VAttrib(i, s, ...)} sets attributes of sound \texttt{i}, a number that
+\texttt{PlayAudio()} returned, or returns the value of the last one that is given
+by name alone: \texttt{loop}, \texttt{volume}, \texttt{pitch}, \texttt{at} or
+\texttt{reach}. It fails if the sound has ended, so \texttt{VAttrib(i)} tells
+whether it is playing.
 
 \bigskip\hrule\vspace{0.1cm}
 \index{wait}
@@ -4103,6 +4221,18 @@ background color by name, rgb, or mutable color value. \texttt{Bg()}
 fails if the background cannot be set to the requested color.
 
 \bigskip\hrule\vspace{0.1cm}
+\index{BonePlace}
+\noindent
+{\bf BonePlace(model, s, x, y, z) : list? } \hfill {\bf place of a model's bone}
+
+\noindent
+\texttt{BonePlace(model, s, x, y, z)} returns a list of three reals, where in
+the scene the bone named \texttt{s} is of a model that \texttt{DrawModel()}
+returned, as it was last drawn. With \texttt{x, y, z}, which are 0 by default,
+it is the place of that point beside the bone. \texttt{BonePlace()} fails if
+the model has not been drawn.
+
+\bigskip\hrule\vspace{0.1cm}
 \index{Clip}
 \noindent
 {\bf Clip(w,x:0,y:0,width:0,height:0) : window } \hfill {\bf clip to rectangle}
@@ -4153,6 +4283,18 @@ string with three comma-separated 16-bit integer values denoting the
 color's RGB components. \texttt{ColorValue()} fails if
 string \texttt{s} is not a valid name or recognized decimal or hex
 encoding of a color.
+
+\bigskip\hrule\vspace{0.1cm}
+\index{Colors}
+\noindent
+{\bf Colors(w, s, ...) : list? } \hfill {\bf set colors of vertices}
+
+\noindent
+\texttt{Colors(w, s1, ..., sn)} gives a color of its own to each vertex of the
+polygons, lines and points drawn from then on in 3D window \texttt{w}, in place
+of the diffuse color. The colors, given as for \texttt{Fg()}, can also be one
+list. A shape with more vertices than there are colors is not drawn.
+\texttt{Colors(w)} turns them off. The display list element is returned.
 
 \bigskip\hrule\vspace{0.1cm}
 \index{CopyArea}
@@ -4275,6 +4417,39 @@ The display list element is returned.
 lines on the display list for refresh purposes.
 
 \bigskip\hrule\vspace{0.1cm}
+\index{DrawModel}
+\noindent
+{\bf DrawModel(w, x, y, z, s1, s2) : record? } \hfill {\bf draw animated model}
+
+\noindent
+\texttt{DrawModel(w, x, y, z, s1, s2)} draws the model in file \texttt{s1}, a
+DirectX \texttt{.x} text file or a glTF 2.0 file (\texttt{.gltf} or
+\texttt{.glb}), at the point (\texttt{x, y, z}) on 3D window \texttt{w}, in its
+animation \texttt{s2}. The record that is returned has the names and lengths of
+the animations in its field \texttt{animations} and the names of the bones in
+\texttt{bones}. The field \texttt{parts} is a table of the names of its
+materials; a color, a \texttt{Texture()} record or \texttt{"hidden"} assigned
+to one of them changes how that part is drawn. Other fields select the
+animation, set its frame, speed and looping, and mix a second one in.
+\texttt{DrawModel()} fails if the file cannot be read or has no such
+animation.
+
+\bigskip\hrule\vspace{0.1cm}
+\index{DrawParticles}
+\noindent
+{\bf DrawParticles(w, x, y, z, s) : record? } \hfill {\bf draw particles}
+
+\noindent
+\texttt{DrawParticles(w, x, y, z, s)} puts a source of particles at the point
+(\texttt{x, y, z}) on 3D window \texttt{w}. The kind \texttt{s} is
+\texttt{"smoke"}, \texttt{"flame"}, \texttt{"spark"}, \texttt{"dust"},
+\texttt{"steam"}, \texttt{"rain"} or \texttt{"snow"}. The fields of the record
+that is returned set the rate, the life, the size, the speed, the direction and
+the color of the particles; those that are null have the values of the kind.
+The particles move whenever the window is redrawn.
+An unknown kind or a value of the wrong type is a run-time error.
+
+\bigskip\hrule\vspace{0.1cm}
 \index{DrawPoint}
 \noindent
 {\bf DrawPoint(w, x1, y1, ...) : window [list] } \hfill {\bf draw point}
@@ -4308,6 +4483,18 @@ of the rectangle; the actual rectangle drawn is \texttt{width+1} pixels
 wide and \texttt{height+1} pixels high.
 
 \bigskip\hrule\vspace{0.1cm}
+\index{DrawSection}
+\noindent
+{\bf DrawSection(w, x, y, z, R) : record } \hfill {\bf draw a copy of a section}
+
+\noindent
+\texttt{DrawSection(w, x, y, z, R)} draws a copy of section \texttt{R}, a record
+that \texttt{WSection()} returned, moved by (\texttt{x, y, z}) on 3D window
+\texttt{w}. The copy follows the section when that changes. Setting the field
+\texttt{skip} of the section to 1 hides the section itself and leaves its
+copies. The display list element is returned.
+
+\bigskip\hrule\vspace{0.1cm}
 \index{DrawSegment}
 \noindent
 {\bf DrawSegment(w, x1, y1, [z1,] ...) : window [list] } \hfill {\bf draw line segment}
@@ -4332,7 +4519,7 @@ set to 2.
 \bigskip\hrule\vspace{0.1cm}
 \index{DrawString}
 \noindent
-{\bf DrawString(w, x1, y1, s1, ...) : window } \hfill {\bf draw text}
+{\bf DrawString(w, x1, y1, s1, ...) : window{\textbar}record } \hfill {\bf draw text}
 
 \noindent
 \texttt{DrawString(w,x,y,s)} draws text \texttt{s} at coordinates (x,
@@ -4346,7 +4533,7 @@ subsequent characters to be drawn starting at
 \texttt{x} supplied to the function,
 \texttt{current\_y} is the \texttt{y} coordinate the newline would have
 been drawn on, and leading is the current leading associated with the
-binding.
+binding. On a 3D window the display list element is returned.
 
 \bigskip\hrule\vspace{0.1cm}
 \index{DrawTorus}
@@ -4374,6 +4561,22 @@ window. If \texttt{height} is 0, the region erased extends from
 clears the contents of the entire window.
 
 \bigskip\hrule\vspace{0.1cm}
+\index{Effect}
+\noindent
+{\bf Effect(w, s, r, color, T) : record? } \hfill {\bf add an effect to the frame}
+
+\noindent
+\texttt{Effect(w, s, r, color, T)} adds a pass over the whole frame of 3D window
+\texttt{w} after the scene is drawn. The kind \texttt{s} is \texttt{"bloom"},
+\texttt{"outline"}, \texttt{"blur"}, \texttt{"grade"} or
+\texttt{"vignette"}, and \texttt{r} is its strength. The kind can also be the
+source of an OpenGL shader, whose settings are in table \texttt{T}. Several
+effects are applied in order; \texttt{Effect(w)} takes them away. The display
+list element is returned.
+An unknown color or a negative strength makes the call fail; an unknown kind
+or a value of the wrong type is a run-time error.
+
+\bigskip\hrule\vspace{0.1cm}
 \index{Event}
 \noindent
 {\bf Event(w, i:infinity) : string{\textbar}integer } \hfill {\bf  read event on window}
@@ -4381,7 +4584,8 @@ clears the contents of the entire window.
 \noindent
 \texttt{Event(w, i)} retrieves the next event available for window
 \texttt{w}. If no events are available, \texttt{Event()} waits for
-\texttt{i} milliseconds. Keystrokes are encoded as strings, while mouse
+\texttt{i} milliseconds. Keystrokes are encoded as strings, in UTF-8 for
+a letter outside of Latin-1, while mouse
 events are encoded as integers. The retrieval of an event is
 accompanied by assignments to the keywords \texttt{\&x}, \texttt{\&y},
 \texttt{\&row}, \texttt{\&col}, \texttt{\&interval},
@@ -4449,6 +4653,19 @@ refresh purposes.
 
 \noindent
 \texttt{FillRectangle(w,x,y,width,height,...)} draws filled rectangles.
+
+\bigskip\hrule\vspace{0.1cm}
+\index{Fog}
+\noindent
+{\bf Fog(w, color, r1, r2) : record? } \hfill {\bf fade into the distance}
+
+\noindent
+\texttt{Fog(w, color, r1, r2)} fades what is drawn from then on in 3D window
+\texttt{w} into \texttt{color}, from distance \texttt{r1}, where it begins, to
+\texttt{r2}, where nothing else is seen. \texttt{Fog(w)} turns fog off. The
+display list element is returned.
+An unknown color, or an \texttt{r2} that is not beyond \texttt{r1}, makes the
+call fail; a value of the wrong type is a run-time error.
 
 \bigskip\hrule\vspace{0.1cm}
 \index{Font}
@@ -4549,9 +4766,14 @@ this procedure fails. The display list element is returned.
 {\bf MultMatrix(w, L) : record } \hfill {\bf multiply transformation matrix}
 
 \noindent
+{\bf MultMatrix(w, model, s) : list } \hfill {\bf go to a model's bone}
+
+\noindent
 \texttt{MultMatrix(w, L)} multiplies the current transformation matrix
 used in 3D window w by the 4x4 matrix represented as a list of 16
-values L.
+values L. \texttt{MultMatrix(w, model, s)} goes to the place of the bone
+named \texttt{s} of a model that \texttt{DrawModel()} returned; what is
+drawn next moves with the bone.
 
 \bigskip\hrule\vspace{0.1cm}
 \index{NewColor}
@@ -4760,6 +4982,48 @@ on 3D window \texttt{w} by angle \texttt{a} degrees, in the direction
 \texttt{Scale(w, x, y, z,{\dots})} scales subsequent objects drawn on 3D
 window \texttt{w} according to the given coordinates. The display list
 element is returned.
+
+\bigskip\hrule\vspace{0.1cm}
+\index{Shading}
+\noindent
+{\bf Shading(w, s, r, color, T) : record? } \hfill {\bf set the look of surfaces}
+
+\noindent
+\texttt{Shading(w, s, r, color, T)} draws what follows in 3D window \texttt{w}
+with the look \texttt{s}: \texttt{"default"}, \texttt{"flat"},
+\texttt{"toon"} or \texttt{"rim"}, whose strength is \texttt{r}. The look can also
+be the source of an OpenGL shader, whose settings are in table \texttt{T}. A
+shader that does not compile is run-time error 205, with the message of the
+compiler in \texttt{\&errortext}. The display list element is returned.
+An unknown color or a strength out of range makes the call fail; an unknown
+look or a value of the wrong type is a run-time error.
+
+\bigskip\hrule\vspace{0.1cm}
+\index{Shadows}
+\noindent
+{\bf Shadows(w, r1:0.7, r2, i) : record? } \hfill {\bf cast shadows}
+
+\noindent
+\texttt{Shadows(w, r1, r2, i)} lets light \texttt{i} of 3D window \texttt{w}, by
+default the first that can, cast shadows as dark as \texttt{r1} says, from 0 to
+1. With \texttt{r2} only what is within that distance of the point where the
+eye looks casts them. \texttt{i} can be a list of up to four lights. The display list element is returned.
+A number out of range makes the call fail; a value of the wrong type is a
+run-time error.
+
+\bigskip\hrule\vspace{0.1cm}
+\index{Skybox}
+\noindent
+{\bf Skybox(w, s1, s2, s3) : record? } \hfill {\bf draw a sky}
+
+\noindent
+\texttt{Skybox(w, s1, s2, s3)} draws a sky behind all else in 3D window
+\texttt{w}, with color \texttt{s1} overhead, \texttt{s2} at the horizon and
+\texttt{s3} below. With one argument that is the name of an image file or a
+record of \texttt{Texture()}, the picture is drawn all around the scene. The
+display list element is returned.
+An unknown color or an image that cannot be read makes the call fail; a value
+of the wrong type is a run-time error.
 
 \bigskip\hrule\vspace{0.1cm}
 \index{Texcoord}
@@ -5244,6 +5508,47 @@ each of these forms.
 
 \bigskip\hrule\vspace{0.1cm}
 \noindent
+{\bf \$export "prototype" } \hfill {\bf C function for a procedure}
+
+\noindent
+\index{export}Declares a C function that calls the procedure named in
+the C prototype, and makes that procedure invocable. A program built
+with \texttt{unicon -shared} becomes a shared library with one such
+function for each \$export, together with a C header that declares
+them; C, or any language that calls C, calls the functions directly,
+and the library loads the program on the first call. Built any other
+way, the program is unaffected beyond the procedure being invocable.
+In
+
+\iconcode{
+\$export "double mean(const char *text, int n)" \\
+\$export "unsigned char wrap(int n) as wrap\_byte"
+}%iconcode
+
+\noindent
+the first line declares \texttt{mean()}, which calls the procedure
+\texttt{mean}; \texttt{as} gives the C function another name. A
+parameter of an integer type (\texttt{char}, \texttt{short},
+\texttt{int}, \texttt{long}, \texttt{long long}, signed or unsigned,
+\texttt{bool}, \texttt{size\_t}, \texttt{ssize\_t},
+\texttt{intptr\_t}, \texttt{uintptr\_t} and the exact-width types
+\texttt{int8\_t} to \texttt{uint64\_t}) becomes an integer,
+\texttt{float} and \texttt{double} a real, \texttt{char *} and
+\texttt{const char *} a string (a null pointer becomes \&null), and
+\texttt{unicon\_value}, a handle of the C interface in
+\texttt{unicon.h}, the value it holds. The result may have any of
+these types, or \texttt{void}. A string result stays valid until the
+same thread's next call of a function of the library that returns a
+string; a \texttt{unicon\_value} result is a new handle for the caller
+to release. When the procedure fails, ends in a run-time error, or
+calls \texttt{exit()} or \texttt{stop()}, the function returns 0 or a
+null pointer, and \texttt{unicon\_status()} tells which; the process
+continues. C names that begin with \texttt{unicon\_} are reserved, and
+\texttt{unicon -shared} rejects a name that the C library, libunicon or
+a library it links already defines, such as \texttt{free}.
+
+\bigskip\hrule\vspace{0.1cm}
+\noindent
 {\bf \$undef symbol } \hfill {\bf remove symbol definition}
 
 \noindent
@@ -5309,7 +5614,8 @@ platforms. These symbols include:
 \_WIN32\ \ \ \ \ \ \ \ \ \ \ Win32\\
 \_PRESENTATION\_MGR\ \ \ \ Presentation Manager\\
 \_DOS\_FUNCTIONS\ \ \ \ \ \ MS-DOS extensions\\
-\_DEVMODE\ \ \ \ \ \ \ \ developer mode
+\_DEVMODE\ \ \ \ \ \ \ \ developer mode\\
+\_UNICODE\ \ \ \ \ \ \ \ Unicode
 
 \section{Execution Errors}
 
@@ -5386,6 +5692,8 @@ function\\
 153 \ \ \ \ \ \ \ texture not in correct format\\
 154 \ \ \ \ \ \ \ must have an even number of texture coordinates\\
 155 \ \ \ \ \ \ \ 3D graphics is not enabled in this virtual machine\\
+156 \ \ \ \ \ \ \ section is open, or not one of this window\\
+157 \ \ \ \ \ \ \ sections drawn in each other too deep\\
 160 \ \ \ \ \ \ \ nonexistent variable name\\
 161 \ \ \ \ \ \ \ cannot convert unevaluated variable to pattern\\
 162 \ \ \ \ \ \ \ uninitialized pattern\\
@@ -5482,6 +5790,7 @@ length\\
 1051 \ \ \ \ \ \ \ cannot create temporary file\\
 1052 \ \ \ \ \ \ \ cannot create pipe\\
 1053 \ \ \ \ \ \ \ empty pipe\\
+1054 \ \ \ \ \ \ \ cannot play sound\\
 1100 \ \ \ \ \ \ \ ODBC connection expected\\
 1200 \ \ \ \ \ \ \ system error (see \&errno)\\
 1201 \ \ \ \ \ \ \ malformed URL\\

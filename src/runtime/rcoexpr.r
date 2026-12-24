@@ -467,7 +467,11 @@ int co_chng(struct b_coexpr *ncp,
       }
 #else                                   /* NativeCoswitch */
    curtstate = ncp->tstate;
-   global_curtstate = ncp->tstate;
+#ifdef Concurrent
+   /* once threads run, each one finds its state in thread-local storage */
+   if (!is_concurrent)
+#endif                                  /* Concurrent */
+      global_curtstate = ncp->tstate;
 #endif                                  /* NativeCoswitch */
 
 #endif                                  /* PthreadCoswitch */
@@ -507,8 +511,8 @@ int co_chng(struct b_coexpr *ncp,
    /*
     *  Transfer the Async status
     */
-   SET_FLAG(ncp->status, Ts_Async);
-   UNSET_FLAG(ccp->status, Ts_Async);
+   SET_FLAG_ATOMIC(ncp->status, Ts_Async);
+   UNSET_FLAG_ATOMIC(ccp->status, Ts_Async);
    /*
     * Time to switch context to the new co-expression.
     * the type of switch depends on whether the new co-expression
@@ -571,9 +575,9 @@ int co_chng(struct b_coexpr *ncp,
        * to the new co-expression and will be no longer attached
        * to the current co-expression
        */
-      SET_FLAG(ncp->status, Ts_Attached);
+      SET_FLAG_ATOMIC(ncp->status, Ts_Attached);
       MUTEX_UNLOCKBLK(ncp, "lock co-expression");
-      UNSET_FLAG(ccp->status, Ts_Attached);
+      UNSET_FLAG_ATOMIC(ccp->status, Ts_Attached);
 #ifdef NativeCoswitch
       coswitch(ccp->cstate, ncp->cstate, first);
 #else                                   /* NativeCoswitch */
@@ -665,12 +669,18 @@ static int pco_inited = 0;              /* has first-time initialization been do
 
 int pthreadcoswitch(struct b_coexpr *old, struct b_coexpr *new, word ostat, word nstat)
 {
+#ifdef Graphics3D
+   u3d_handoff(new->glbaton);           /* its OpenGL context goes along */
+#endif                                  /* Graphics3D */
    sem_post(new->semp);                 /* unblock the new thread */
    SEM_WAIT(old->semp);                 /* block this thread */
 
    if (old->alive<1) {
       pthread_exit(NULL);               /* if unblocked because unwanted */
       }
+#ifdef Graphics3D
+   u3d_takeover(old->glbaton);
+#endif                                  /* Graphics3D */
 
    //SYNC_GLOBAL_CURTSTATE();
 
@@ -961,6 +971,9 @@ void *nctramp(void *arg)
 
 #endif                                  /* Concurrent */
    SEM_WAIT(ce->semp);                  /* wait for signal */
+#ifdef Graphics3D
+   u3d_takeover(ce->glbaton);
+#endif                                  /* Graphics3D */
    new_context(0, 0);                   /* call new_context; will not return */
    syserr("new_context returned to nctramp");
    return NULL;
@@ -1105,6 +1118,17 @@ void clean_threads()
 }
 
 /*
+ * halt_thread() - stop the calling thread while another ends the program.
+ * It counts out and sleeps until the process exits.
+ */
+static void halt_thread(void)
+{
+   DEC_NARTHREADS;
+   while (1)
+      usleep(10000);
+}
+
+/*
  * Function thread_control() governs when to run and when to stop threads.
  * Called by any place in the runtime system when it needs to stop all the
  * threads, notably garbage collection and runtime errors.  Not yet
@@ -1128,6 +1152,7 @@ void thread_control(int action)
    static AtomicInt action_in_progress=TC_NONE;
    // Keep track of the thread who is in control
    static AtomicWord master_thread = 0;  /* read unlocked on entry */
+   static pthread_t exiting;     /* in c_exit(); set under MTX_COND_TC */
 #ifdef GC_TIMING_TUNING
 /* timing for GC, for testing and performance tuning */
    struct timeval    tp;
@@ -1155,12 +1180,7 @@ void thread_control(int action)
          (void) ATOMIC_LOAD_ACQUIRE(thread_call);
          switch (ATOMIC_LOAD_ACQUIRE(action_in_progress)){
             case TC_KILLALLTHREADS:{
-               #ifdef CoClean
-               coclean(BlkD(k_current, Coexpr));
-               #else
-               DEC_NARTHREADS;
-               #endif
-               pthread_exit(NULL);
+               halt_thread();
                break;
                }
             default:{
@@ -1394,6 +1414,16 @@ void thread_control(int action)
           * TC_NONE and park as if for a collection.
           */
          MUTEX_LOCKID(MTX_COND_TC);
+         if (ATOMIC_LOAD(action_in_progress) == TC_KILLALLTHREADS &&
+             !pthread_equal(exiting, pthread_self())) {
+            /*
+             * Another thread is ending the program and waits for this one
+             * to stop.
+             */
+            MUTEX_UNLOCKID(MTX_COND_TC);
+            halt_thread();
+            }
+         exiting = pthread_self();
          ATOMIC_STORE_RELEASE(action_in_progress, action);
          ATOMIC_STORE_SC(thread_call, 1);
          MUTEX_UNLOCKID(MTX_COND_TC);

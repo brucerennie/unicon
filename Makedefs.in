@@ -80,8 +80,6 @@ ICONCTARGET=@ICONCTARGET@
 # If graphics is enabled
 GRAPHICS= @GRAPHICS@
 XL= @XL@
-DRAWSTRING= @DRAWSTRING@
-COMMONDRAWSTRING= @COMMONDRAWSTRING@
 
 # control verbose/silent build
 CMNT=@CMNT@
@@ -90,6 +88,9 @@ DASHS=@DASHS@
 
 # plugins/loadable modules
 PLUGINS=@PLUGINS@
+# libunicon (configure --enable-libunicon): empty when not built.
+LIBUNICON=@LIBUNICON@
+LIBUNICON_CFLAGS=@LIBUNICON_CFLAGS@
   
 BITS=@BITS@
 

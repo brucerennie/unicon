@@ -21,6 +21,10 @@ endif
 ifeq ($(findstring multiple programs,$(UCFEAT))$(UNICONC),)
 SKIP += utf8
 endif
+# uni/lib/utf8.icn assumes byte indexing; skip it when native Unicode is on.
+ifneq ($(findstring Unicode,$(UCFEAT)),)
+SKIP += utf8 utf8_ovld
+endif
 endif
 
 WINSKIP=cfuncs deeprec genstep ansiscr ansilink
@@ -69,13 +73,25 @@ btrees: UC_ENV := ICONC_TEST=g
 augment: UC_ENV := ICONC_TEST=sg
 collate: UC_ENV := ICONC_TEST=f
 
+# Under iconc, kwswap is compiled without -fa, which changes the code of
+# an exchange that is compiled in line; kwrasgn is compiled with it.
+kwswap: override UC := $(filter-out -fa,$(UC))
+
 # Default BLKSIZE follows host RAM (src/runtime/init.r); pin it so &collections match stand/gc2.std.
 GC2_BLKSIZE ?= 1000000
 gc2: TEST_ENV := BLKSIZE=$(GC2_BLKSIZE)
 # gcarray needs one block region, so a short region forces a collection.
 gcarray: TEST_ENV := BLKSIZE=4000000
+# These need collections while values are converted.
+arrwrap: TEST_ENV := BLKSIZE=60000 STRSIZE=30000
+strint: TEST_ENV := BLKSIZE=200000
 # No audio device: SDL and OpenAL find no driver.
 audionodev: TEST_ENV := SDL_AUDIO_DRIVER=none ALSOFT_DRIVERS=none
+# A device that plays nothing, so that sounds start wherever there is audio.
+audiostart audioplay: TEST_ENV := SDL_AUDIO_DRIVER=dummy ALSOFT_CONF=$(srcdir)/alsoft.conf
+# Some systems build OpenAL to print its warnings, such as that these settings
+# leave it without a capture device.  Print its errors only.
+audionodev audiostart audioplay: TEST_ENV += ALSOFT_LOGLEVEL=1
 
 
 Icont Test-icont:

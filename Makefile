@@ -26,7 +26,7 @@ LPATH=
 unicwd=`basename \`pwd\``
 
 
-default_target: allsrc uni
+default_target: allsrc uni $(LIBUNICON)
 	@if test -n "$(PLUGINS)"; then $(MAKE) -C plugins; fi
 	@if test -n "$(PGO)"; then $(MAKE) pgo; fi
 	$(MAKE) docrule
@@ -38,7 +38,7 @@ default_target: allsrc uni
 	@echo "add $(CURDIR)/bin to your path or do \"make install\" to install Unicon on your system"
 
 .PHONY: plugins update_rev build-tree doc config help seed-makedefs-uni pgo \
-	allsrc srcbase ipllib uni
+	allsrc srcbase ipllib uni libunicon
 
 # Optional $(wildcard config.status): do not require config.status before it exists
 # (e.g. debian/rules clean / dh_auto_clean runs make distclean without configuring).
@@ -107,6 +107,11 @@ srcbase: Makedefs update_rev build-tree
 
 allsrc: srcbase
 	@if test -n "$(ICONCTARGET)"; then $(MAKE) -C src Iconc-only; fi
+
+# configure --enable-libunicon: the run-time system as a shared library.
+# It has its own objects, so it builds beside the rest.
+libunicon: srcbase
+	$(MAKE) -C src/libunicon
 
 ipllib: srcbase
 	$(MAKE) -C ipl/lib
@@ -381,9 +386,9 @@ install Install:
 	@echo "Installing unicon/rt to $(DESTDIR)$(RTDIR) ..."
 	@$(INST) -m 644 rt/lib/* $(DESTDIR)$(RTDIR)/lib
 	@$(RM) $(DESTDIR)$(RTDIR)/lib/libXpm.a
-#	programs that iconc compiles with these libraries do not name the
-#	source tree of an out-of-tree build
-	@for f in $(DESTDIR)$(RTDIR)/lib/*.a; do \
+#	programs that iconc compiles with these libraries, and libunicon, do
+#	not name the source tree of an out-of-tree build
+	@for f in $(DESTDIR)$(RTDIR)/lib/*.a $(DESTDIR)$(RTDIR)/lib/libunicon.*; do \
 	  $(PATCHSTR) -DPatchUnisrcHere $$f "" >/dev/null 2>&1 || true; \
 	done
 	@$(INST) -m 644 rt/include/*.h $(DESTDIR)$(RTDIR)/include
@@ -410,6 +415,9 @@ install Install:
 	    done; \
 	  done; \
 	done
+	@echo "Installing uni/3d/models to $(DESTDIR)$(ULB)/3d/models ..."
+	@mkdir -p $(DESTDIR)$(ULB)/3d/models
+	@$(INST) -m 644 $(TOPDIR)/uni/3d/models/*.* $(DESTDIR)$(ULB)/3d/models
 	@echo "Installing uni/uscribe/themes to $(DESTDIR)$(ULB)/uscribe/themes ..."
 	@mkdir -p $(DESTDIR)$(ULB)/uscribe/themes/_shared
 	@$(INST) -m 644 $(TOPDIR)/uni/uscribe/themes/_shared/*.* $(DESTDIR)$(ULB)/uscribe/themes/_shared

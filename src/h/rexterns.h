@@ -48,6 +48,11 @@ extern struct descrip letr;     /* letter "r" */
 #ifndef Concurrent
 extern struct descrip maps2;    /* second argument to map() */
 extern struct descrip maps3;    /* third argument to map() */
+#ifdef UniconUnicode
+extern struct descrip uqpos_str; /* string of the last uq_seek_pos() */
+extern word uqpos_n;            /* its codepoint count, or -1 */
+extern word uqpos_cp, uqpos_b;  /* codepoint and byte offset found */
+#endif                                  /* UniconUnicode */
 #endif /* Concurrent */
 
 extern struct descrip nulldesc; /* null value */
@@ -383,13 +388,22 @@ extern stringint attribs[], drawops[];
    extern struct descrip gl_identity;
    extern struct descrip gl_matrixmode;
    extern struct descrip gl_texture;
+   extern struct descrip gl_attribs, gl_section;
+   extern struct descrip gl_text, gl_rectangle, gl_circle, gl_arc, gl_curve;
+   extern struct descrip gl_shading;
+   extern struct descrip gl_fog;
+   extern struct descrip gl_particles;
+   extern struct descrip gl_model;
+   extern struct descrip gl_effect;
+   extern struct descrip gl_skybox;
+   extern struct descrip gl_shadows;
    extern stringint redraw3Dnames[];
    #ifndef MultiProgram
          extern struct descrip amperPick;
    #endif                               /* MultiProgram */
 
 extern wfont gfont;
-extern wfont *start_font, *end_font, *curr_font;
+extern wfont *start_font, *end_font;
 
 #endif                                  /* Graphics3D */
 
@@ -402,6 +416,14 @@ extern struct descrip posix_lock, posix_timeval, posix_stat, posix_message,
 
 #ifdef Messaging
 extern int M_open_timeout;
+/*
+ * Each thread has its own result of a messaging call.
+ */
+extern int *Merror_here(void);
+extern int *Mconnerrno_here(void);
+extern void Mwait_end(void);
+#define Merror          (*Merror_here())
+#define Mconnerrno      (*Mconnerrno_here())
 #endif                                  /* Messaging */
 
 /* patchable globals */
@@ -418,10 +440,6 @@ extern struct b_pelem EOP;
 #if NT
 extern struct  b_cons *LstTmpFiles;
 #endif                                  /* NT */
-
-#ifdef Audio
-extern int isPlaying;
-#endif                                  /* Audio */
 
 #ifdef VerifyHeap
 extern long vrfy;
