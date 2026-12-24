@@ -4,19 +4,9 @@
 
 #undef exit             /* may be defined under ConsoleWindow */
 
-#if defined(Audio) || defined(SDLAudio)
-#if defined(SDLAudio) && !defined(Audio)
 FncDefV(PlayAudio)
 FncDefV(StopAudio)
-#else                                   /* SDLAudio && !Audio */
-FncDef(PlayAudio,1)
-FncDef(StopAudio,1)
-#endif                                  /* SDLAudio && !Audio */
-#endif                                  /* Audio || SDLAudio */
-
-#if defined(Audio) || defined(HAVE_VOICE) || defined(SDLAudio)
 FncDefV(VAttrib)
-#endif
 
 FncDef(abs,1)
 FncDef(acos,1)
@@ -26,6 +16,7 @@ FncDef(asin,1)
 FncDef(atan,2)
 FncDef(atanh,1)
 FncDef(bal,6)
+FncDef(bytes,1)
 FncDef(center,3)
 FncDef(char,1)
 FncDef(chdir,1)
@@ -104,6 +95,11 @@ FncDefV(table)
 FncDef(tan,1)
 FncDef(trim,3)
 FncDef(type,1)
+#ifdef UniconUnicode
+FncDef(uchar,1)
+FncDef(unicode,1)
+FncDef(uord,1)
+#endif                                  /* UniconUnicode */
 FncDef(upto,4)
 FncDef(where,1)
 FncDefV(write)
@@ -430,9 +426,19 @@ FncDef(fetch,2)
   FncDefV(Texture)
   FncDefV(Texcoord)
   FncDefV(Normals)
+  FncDefV(Colors)
   FncDefV(Refresh)
   FncDefV(WindowContents)
   FncDefV(WSection)
+  FncDefV(Shading)
+  FncDefV(Fog)
+  FncDefV(DrawModel)
+  FncDef(BonePlace,5)
+  FncDefV(DrawParticles)
+  FncDefV(DrawSection)
+  FncDefV(Effect)
+  FncDefV(Skybox)
+  FncDefV(Shadows)
 
   FncDefV(array)
 

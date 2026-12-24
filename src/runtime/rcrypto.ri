@@ -52,7 +52,7 @@ void set_ssl_context_errortext(int err, char* errval)
      if ((StrLoc(k_errorvalue) = alcstr(NULL, buflen)) != NULL) {
        strcpy(StrLoc(k_errorvalue), errval);
        have_errval = 1;
-       StrLen(k_errorvalue) = buflen;
+       SetStrLen(k_errorvalue, buflen);
      }
    }
 
@@ -62,7 +62,7 @@ void set_ssl_context_errortext(int err, char* errval)
      buflen = strlen(sslerr);
      if ((StrLoc(k_errortext) = alcstr(NULL, buflen)) != NULL) {
        strcpy(StrLoc(k_errortext), sslerr);
-       StrLen(k_errortext) = buflen;
+       SetStrLen(k_errortext, buflen);
      }
    }
    else
@@ -120,7 +120,7 @@ int set_ssl_connection_errortext(SSL *ssl, int err)
    buflen = strlen(buf);
    if ((StrLoc(k_errortext) = alcstr(NULL, buflen)) != NULL) {
      strcpy(StrLoc(k_errortext), buf);
-     StrLen(k_errortext) = buflen;
+     SetStrLen(k_errortext, buflen);
    }
 
    return err;
@@ -344,7 +344,7 @@ SSL_CTX * create_ssl_context(dptr attr, int n, int type, int do_verify) {
    }
 #endif                                  /* Concurrent */
 
-   const SSL_METHOD *method;
+   const SSL_METHOD *method = NULL;
 
    switch (type) {
 
@@ -680,6 +680,7 @@ SSL_CTX * create_ssl_context(dptr attr, int n, int type, int do_verify) {
 static int out_append(struct CryptoFile *cf, unsigned char *p, int n)
 {
    if (n <= 0) return 1;
+   if (n > (1 << 30) - cf->outlen) return 0;   /* as in_append_w() */
    if (cf->outlen + n > cf->outcap) {
       int cap = cf->outcap ? cf->outcap * 2 : CRYPTO_OUT_CHUNK;
       unsigned char *q;
@@ -715,6 +716,16 @@ static int in_append(struct CryptoFile *cf, unsigned char *p, int n)
    memcpy(cf->in + cf->inlen, p, n);
    cf->inlen += n;
    return 1;
+}
+
+/*
+ * in_append_w() - in_append() for a length that is a word: the buffer
+ *  is indexed by int, so input beyond 1 GB is refused, not truncated.
+ */
+static int in_append_w(struct CryptoFile *cf, char *p, word n)
+{
+   if (n < 0 || n > (word)(1 << 30) - cf->inlen) return 0;
+   return in_append(cf, (unsigned char *)p, (int)n);
 }
 
 /*
@@ -908,7 +919,7 @@ struct CryptoFile *crypto_open_material(dptr target, int israw, dptr attr,
          }
       else {
          unsigned char *buf = NULL;
-         int n, cap = 0, total = 0, got;
+         int cap = 0, total = 0, got;
          (void)BIO_reset(bio);
          for (;;) {
             if (total + 8192 > cap) {
@@ -1041,8 +1052,7 @@ static int crypto_load_key_path(struct CryptoFile *cf, char *path, word pathlen)
    if (pathlen <= 0 || pathlen >= MaxPath) return E_CryptoLoad;
    memcpy(pathbuf, path, pathlen);
    pathbuf[pathlen] = '\0';
-   StrLoc(td) = pathbuf;
-   StrLen(td) = pathlen;
+   MakeStr(pathbuf, pathlen, &td);
    m = crypto_open_material(&td, 0, NULL, 0, &rc);
    if (m == NULL) return rc ? rc : E_CryptoLoad;
 
@@ -1700,7 +1710,7 @@ static struct uffi_sig *rng_custom_find(char *name, char *suffix, int *rc)
 
    snprintf(buf, sizeof(buf), "%s_%s", name, suffix);
    StrLoc(d) = buf;
-   StrLen(d) = strlen(buf);
+   SetStrLen(d, strlen(buf));
    for (i = 0; i < n_globals; ++i)
       if (eq(&d, &gnames[i]))
          break;
@@ -3451,7 +3461,7 @@ int crypto_write(struct CryptoFile *cf, char *buf, word len)
 
    if (cf->op == CRYPTO_OP_DECRYPT) {
       if ((rc = lazy_init(cf)) != 0) return rc;
-      if (!in_append(cf, (unsigned char *)buf, (int)len))
+      if (!in_append_w(cf, buf, len))
          return E_CryptoLoad;
       cf->bytecount += len;
       return 0;
@@ -3834,7 +3844,7 @@ static int crypto_peek_alcstr(char *s, dptr rv)
       return FILEPEEK_FAIL;
    n = (word)strlen(s);
    Protect(StrLoc(*rv) = alcstr(s, n), return FILEPEEK_ERR);
-   StrLen(*rv) = n;
+   SetStrLen(*rv, n);
    return FILEPEEK_OK;
 }
 
@@ -3843,7 +3853,7 @@ static int crypto_peek_bytes(unsigned char *p, int n, dptr rv)
    if (p == NULL || n <= 0)
       return FILEPEEK_FAIL;
    Protect(StrLoc(*rv) = alcstr((char *)p, n), return FILEPEEK_ERR);
-   StrLen(*rv) = n;
+   SetStrLen(*rv, n);
    return FILEPEEK_OK;
 }
 
@@ -3859,8 +3869,7 @@ static int crypto_peek_hex(unsigned char *p, int n, dptr rv)
       s[2 * i] = hex[p[i] >> 4];
       s[2 * i + 1] = hex[p[i] & 0xf];
       }
-   StrLoc(*rv) = s;
-   StrLen(*rv) = n * 2;
+   MakeStr(s, n * 2, rv);
    return FILEPEEK_OK;
 }
 
@@ -3897,8 +3906,7 @@ static int crypto_peek_san_put(dptr lst, char *tag, const unsigned char *data, i
    Protect(s = alcstr(NULL, ntag + len), return FILEPEEK_ERR);
    memcpy(s, tag, ntag);
    memcpy(s + ntag, data, len);
-   StrLoc(elem) = s;
-   StrLen(elem) = ntag + len;
+   MakeStr(s, ntag + len, &elem);
    c_put(lst, &elem);
    return FILEPEEK_OK;
 }
@@ -4037,7 +4045,7 @@ static int crypto_peek_asn1_time(void *vt, dptr rv)
          return FILEPEEK_FAIL;
          }
       Protect(StrLoc(*rv) = alcstr(p, n), { BIO_free(bio); return FILEPEEK_ERR; });
-      StrLen(*rv) = n;
+      SetStrLen(*rv, n);
       BIO_free(bio);
       return FILEPEEK_OK;
       }
@@ -4489,7 +4497,7 @@ static int tls_peek_pem_cert(X509 *cert, dptr rv)
       return FILEPEEK_FAIL;
       }
    Protect(StrLoc(*rv) = alcstr(p, n), { BIO_free(bio); return FILEPEEK_ERR; });
-   StrLen(*rv) = n;
+   SetStrLen(*rv, n);
    BIO_free(bio);
    return FILEPEEK_OK;
 }
@@ -4652,7 +4660,7 @@ static int tlsg_alpn(void *h, dptr rv)
       return FILEPEEK_FAIL;
    Protect(StrLoc(*rv) = alcstr((char *)alpn, (word)alpnlen),
            return FILEPEEK_ERR);
-   StrLen(*rv) = (word)alpnlen;
+   SetStrLen(*rv, (word)alpnlen);
    return FILEPEEK_OK;
 }
 
