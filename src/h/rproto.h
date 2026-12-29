@@ -505,9 +505,9 @@ void            init_class_methods(void);
    void resolve                 (struct progstate *pstate);
    void lacks_note              (FILE *f, int n);
    struct progstate *findicode  (word *opnd);
-   struct b_coexpr *loadicode   (char *name, struct b_file *theInput,
-      struct b_file *theOutput, struct b_file *theError,
-      C_integer bs, C_integer ss, C_integer stk);
+   void         newprogram      (struct progstate *pstate);
+   struct b_coexpr *loadicode   (char *name, C_integer bs, C_integer ss,
+                                 C_integer stk);
    void actparent (int eventcode);
    void mmrefresh               (void);
    int mt_activate   (dptr tvalp, dptr rslt, struct b_coexpr *ncp);
@@ -1579,7 +1579,8 @@ struct region *swap2publicheap(struct region * curr_private,
                                struct region ** p_public);
 #endif                                  /* Concurrent */
 
-struct region *newregion(word nbytes,word stdsize);
+struct region *newregion(word nbytes, word stdsize, int region);
+int allocblkregion(struct region *br);
 
 
 #ifdef MultiProgram

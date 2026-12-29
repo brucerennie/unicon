@@ -26,12 +26,18 @@ void tlschain_reap(void);
 #endif                                  /* Concurrent */
 static void scollect            (word extra);
 static int  qlcmp               (dptr  *q1,dptr  *q2);
-static void adjust              (char *source, char *dest);
-static void compact             (char *source);
+static int  lowbit              (uword w);
+static void adjust              (struct region *br);
+static void compact             (struct region *br);
 static void mvc         (uword n, char *src, char *dest);
 
 #ifdef MultiProgram
 static void markprogram (struct progstate *pstate);
+static struct progstate *findprogram (char *p);
+static void keepprogram (char *p);
+static void endprogram (struct progstate *pstate);
+#else                                   /* MultiProgram */
+#define keepprogram(p)
 #endif                                  /* MultiProgram */
 #ifdef Concurrent
 static void markthreads();
@@ -101,6 +107,18 @@ int qualfail;                   /* flag: qualifier list overflow */
       postqual(&(d)); \
    else if (Pointer(d))\
       markblock(&(d));
+
+/*
+ * Set the bit of a live block, in the map of the block region under
+ *  collection.
+ */
+#define LiveBits (WordSize * WordBits)  /* bytes of blocks to a map word */
+#begdef SetLive(block)
+   {
+   uword at_ = (uword)DiffPtrs(block, curblock->base) / WordSize;
+   curblock->live[at_ / WordBits] |= (uword)1 << (at_ % WordBits);
+   }
+#enddef                                 /* SetLive */
 
 /*
  * Allocated block size table (sizes given in bytes).  A size of -1 is used
@@ -468,10 +486,8 @@ void initalloc(word codesize)
    ps->catfree = ps->catend = NULL;
 
    pb = p->blockregion;
-   pb->free = pb->base = (char *)AllocReg(pb->size);
-   if (pb->free == NULL)
+   if (!allocblkregion(pb))
       error(NULL, "insufficient memory for block region");
-   pb->end = pb->base + pb->size;
 
    if (p == &rootpstate) {
       if ((quallist = (dptr *)malloc(qualsize)) == NULL)
@@ -510,14 +526,32 @@ void initalloc(word codesize)
       error(NULL, "insufficient memory for string region");
    strend = strbase + ssize;
    strcatfree = strcatend = NULL;
-   if ((blkfree = blkbase = (char *)AllocReg(abrsize)) == NULL)
+   if (!allocblkregion(curblock))
       error(NULL, "insufficient memory for block region");
-   blkend = blkbase + abrsize;
    if ((quallist = (dptr *)malloc(qualsize)) == NULL)
       error(NULL, "insufficient memory for qualifier list");
    equallist = (dptr *)((char *)quallist + qualsize);
    }
 #endif                                  /* MultiProgram */
+   }
+
+/*
+ * allocblkregion - get the memory of block region br, which is br->size bytes.
+ *  The map that a collection marks its live blocks in follows the region
+ *  in the same piece of memory, so a collection never has to ask for any.
+ *  Returns 0 if there is no memory.
+ */
+int allocblkregion(struct region *br)
+   {
+   uword size = ((uword)br->size + WordSize - 1) / WordSize * WordSize;
+
+   br->base = (char *)AllocReg(size + (size / LiveBits + 1) * WordSize);
+   br->free = br->base;
+   if (br->base == NULL)
+      return 0;
+   br->end = br->base + br->size;
+   br->live = (uword *)(br->base + size);
+   return 1;
    }
 
 /*
@@ -667,6 +701,12 @@ void initalloc(word codesize)
     */
    qualfree = quallist;
    qualfail = 0;
+
+   /*
+    * No block is known to be live yet.
+    */
+   memset(curblock->live, 0,
+          ((uword)DiffPtrs(blkfree, blkbase) / LiveBits + 1) * WordSize);
 
    /*
     * Mark the stacks for &main and the current co-expression.
@@ -937,6 +977,22 @@ static void markcotls(struct threadstate *tcp)
 
 #ifdef Concurrent
 /*
+ * markchained - mark a thread state on the chain.  One that is part of a
+ *  loaded program, which is running as a thread, is marked only with that
+ *  program: marking a descriptor twice would move it twice.
+ */
+static void markchained(struct threadstate *t)
+{
+#ifdef MultiProgram
+   if (findprogram((char *)t) != NULL) {
+      keepprogram((char *)t);
+      return;
+      }
+#endif                                  /* MultiProgram */
+   markthread(t);
+}
+
+/*
  * Mark all the threads, because hey, they are live even if we don't
  * reach them.
  */
@@ -950,10 +1006,10 @@ static void markthreads()
        * Only threads are on the chain.  t->c is the co-expression the
        *  thread runs now, which need not be the thread itself.
        */
-      markthread(t);
+      markchained(t);
 #else                                   /* NativeCoswitch */
       if (t->c && (IS_TS_THREAD(t->c->status))){
-         markthread(t);
+         markchained(t);
          }
 #ifdef PthreadCoswitch
       /*
@@ -1021,6 +1077,11 @@ static void markprogram(struct progstate *pstate)
 
    postqual(&(pstate->Kywd_prog));
 
+   /* the files that load() was given, by name */
+   postqual(&(pstate->K_input.fname));
+   postqual(&(pstate->K_output.fname));
+   postqual(&(pstate->K_errout.fname));
+
    /* Kywd_ran, &random, always an integer */
    /* Kywd_trc, &trace, always an integer */
 
@@ -1047,6 +1108,100 @@ static void markprogram(struct progstate *pstate)
    PostDescrip(pstate->Kywd_xwin[XKey_Window]); /* &window */
 #endif                                  /* Graphics */
 
+   }
+#endif                                  /* MultiProgram */
+
+#ifdef MultiProgram
+/*
+ * The loaded programs in the order of their addresses, to find the one that
+ *  an address is in.  The list that starts at rootpstate has them as well.
+ */
+static struct progstate **programs;
+static word nprograms, maxprograms;
+
+/*
+ * programat - the index in programs of the first one after address p.
+ */
+static word programat(char *p)
+   {
+   word lo = 0, hi = nprograms, mid;
+
+   while (lo < hi) {
+      mid = (lo + hi) / 2;
+      if ((uword)programs[mid] > (uword)p)
+         hi = mid;
+      else
+         lo = mid + 1;
+      }
+   return lo;
+   }
+
+/*
+ * newprogram - record a program that load() is making.
+ */
+void newprogram(struct progstate *pstate)
+   {
+   word i, j;
+
+   if (nprograms == maxprograms) {
+      word n = maxprograms ? 2 * maxprograms : 16;
+      struct progstate **p = realloc(programs, n * sizeof(*p));
+      if (p == NULL)
+         fatalerr(305, NULL);
+      programs = p;
+      maxprograms = n;
+      }
+   i = programat((char *)pstate);
+   for (j = nprograms++; j > i; j--)
+      programs[j] = programs[j-1];
+   programs[i] = pstate;
+
+   pstate->next = rootpstate.next;
+   rootpstate.next = pstate;
+   }
+
+/*
+ * endprogram - forget a loaded program that is about to be freed.
+ */
+static void endprogram(struct progstate *pstate)
+   {
+   struct progstate *ps;
+   word i;
+
+   for (i = programat((char *)pstate); i < nprograms; i++)
+      programs[i-1] = programs[i];
+   nprograms--;
+
+   for (ps = &rootpstate; ps->next != pstate; ps = ps->next)
+      ;
+   ps->next = pstate->next;
+   }
+
+/*
+ * findprogram - the loaded program that address p is in, or NULL.
+ */
+static struct progstate *findprogram(char *p)
+   {
+   word i;
+
+   if (nprograms == 0 || (i = programat(p)) == 0)
+      return NULL;
+   if ((uword)p >= (uword)programs[i-1]->Mainhead->es_stackend)
+      return NULL;
+   return programs[i-1];
+   }
+
+/*
+ * keepprogram - if p points into a loaded program, mark the program: its
+ *  procedures, constants and variables are in one piece of memory with its
+ *  &main, and may outlive all references to that co-expression.
+ */
+static void keepprogram(char *p)
+   {
+   struct progstate *ps = findprogram(p);
+
+   if (ps != NULL && BlkType(ps->Mainhead) == T_Coexpr)
+      markcoexpr(ps->Mainhead);
    }
 #endif                                  /* MultiProgram */
 
@@ -1084,6 +1239,8 @@ static void postqual(dptr dp)
          }
       *qualfree++ = dp;
       }
+   else
+      keepprogram(StrLoc(*dp));
    }
 
 /*
@@ -1209,6 +1366,7 @@ static void markblock1(dptr dp)
                 /*
                  * The descriptor points to a keyword, not a block.
                  */
+                keepprogram((char *)VarLoc(*dp));
                 return;
              }
           }
@@ -1216,6 +1374,7 @@ static void markblock1(dptr dp)
           /*
            * The descriptor is a simple variable not residing in a block.
            */
+          keepprogram((char *)VarLoc(*dp));
           return;
           }
       }
@@ -1235,6 +1394,7 @@ static void markblock1(dptr dp)
           *  of the block.
           */
          endblock = block + BlkSize(block);
+         SetLive(block);
          }
 
       /*
@@ -1299,6 +1459,8 @@ static void markblock1(dptr dp)
           */
          markprogram(((struct b_coexpr *)block)->program);
          }
+      else
+         keepprogram((char *)((struct b_coexpr *)block)->program);
 #endif                                  /* MultiProgram */
 
 #ifdef CoExpr
@@ -1352,8 +1514,10 @@ static void markblock1(dptr dp)
 #ifdef Arrays
           && !offheap_has(block)
 #endif                                  /* Arrays */
-          )
+          ) {
+         keepprogram(block);
          return;
+         }
 
       /*
        * Get this block's type field; return if it is marked
@@ -1472,6 +1636,7 @@ static void markptr1(union block **ptr)
           *  of the block.
           */
          endblock = block + BlkSize(block);
+         SetLive(block);
          }
 
       /*
@@ -1536,8 +1701,10 @@ static void markptr1(union block **ptr)
 #ifdef Arrays
           && !offheap_has(block)
 #endif                                  /* Arrays */
-          )
+          ) {
+         keepprogram(block);
          return;
+         }
 
       /*
        * Get this block's type field; return if it is marked
@@ -1775,12 +1942,12 @@ static void reclaim()
    /*
     * Adjust the blocks in the block region in place.
     */
-   adjust(blkbase,blkbase);
+   adjust(curblock);
 
    /*
     * Compact the block region.
     */
-   compact(blkbase);
+   compact(curblock);
    }
 
 /*
@@ -1838,6 +2005,11 @@ static void cofree()
          #ifdef CoClean
             coclean(xep);
          #endif                         /* CoClean */
+
+#ifdef MultiProgram
+         if (xep + 1 == (struct b_coexpr *)xep->program)
+            endprogram(xep->program);
+#endif                                  /* MultiProgram */
 
          free((pointer)xep);
          }
@@ -1960,81 +2132,94 @@ static int qlcmp(dptr *q1, dptr *q2)
    }
 
 /*
- * adjust - adjust pointers into the block region, beginning with block oblk
- *  and basing the "new" block region at nblk.  (Phase II of garbage
- *  collection.)
+ * lowbit - the number of the lowest bit that is set in w, which is not 0.
+ */
+static int lowbit(uword w)
+   {
+#host #ifdef __GNUC__
+   return __builtin_ctzll(w);
+#host #else
+   int n = 0;
+
+   while (!(w & 0xff)) {
+      w >>= 8;
+      n += 8;
+      }
+   while (!(w & 1)) {
+      w >>= 1;
+      n++;
+      }
+   return n;
+#host #endif
+   }
+
+/*
+ * adjust - adjust pointers into block region br to where compact() will
+ *  move the blocks.  (Phase II of garbage collection.)
  */
 
-static void adjust(char *source, char *dest)
+static void adjust(struct region *br)
    {
    register union block **nxtptr, **tptr;
-   CURTSTATE();
+   register uword bits;
+   char *source, *dest = br->base;
+   uword i, n = (uword)DiffPtrs(br->free, br->base) / LiveBits + 1;
 
    /*
-    * Loop through to the end of allocated block region, moving source
-    *  to each block in turn and using the size of a block to find the
-    *  next block.
+    * Loop through the live blocks, in the order of their addresses.  The
+    *  map says where each begins, so the others are never looked at.
     */
-   while (source < blkfree) {
-      if ((uword)(nxtptr = (union block **)BlkType(source)) > MaxType) {
+   for (i = 0; i < n; i++)
+      for (bits = br->live[i]; bits != 0; bits &= bits - 1) {
+         source = br->base + i * LiveBits + lowbit(bits) * WordSize;
 
          /*
           * The type field of source is a back pointer.  Traverse the
           *  chain of back pointers, changing each block location from
           *  source to dest.
           */
+         nxtptr = (union block **)BlkType(source);
          while ((uword)nxtptr > MaxType) {
             tptr = nxtptr;
             nxtptr = (union block **) *nxtptr;
             *tptr = (union block *)dest;
             }
-         BlkType(source) = (uword)nxtptr | F_Mark;
+         BlkType(source) = (uword)nxtptr;
          dest += BlkSize(source);
          }
-      source += BlkSize(source);
-      }
    }
 
 /*
- * compact - compact good blocks in the block region. (Phase III of garbage
+ * compact - compact good blocks in block region br. (Phase III of garbage
  *  collection.)
  */
 
-static void compact(char *source)
+static void compact(struct region *br)
    {
-   register char *dest;
+   register uword bits;
    register word size;
-   CURTSTATE();
+   char *source, *dest = br->base;
+   uword i, n = (uword)DiffPtrs(br->free, br->base) / LiveBits + 1;
 
    /*
-    * Start dest at source.
+    * Loop through the live blocks as adjust() did.  Each is copied to the
+    *  location pointed to by dest and dest is pointed past the end of the
+    *  block, which is the location to place the next one.
     */
-   dest = source;
-
-   /*
-    * Loop through to end of allocated block space, moving source
-    *  to each block in turn, using the size of a block to find the next
-    *  block.  If a block has been marked, it is copied to the
-    *  location pointed to by dest and dest is pointed past the end
-    *  of the block, which is the location to place the next saved
-    *  block.  Marks are removed from the saved blocks.
-    */
-   while (source < blkfree) {
-      size = BlkSize(source);
-      if (BlkType(source) & F_Mark) {
-         BlkType(source) &= ~F_Mark;
+   for (i = 0; i < n; i++)
+      for (bits = br->live[i]; bits != 0; bits &= bits - 1) {
+         source = br->base + i * LiveBits + lowbit(bits) * WordSize;
+         size = BlkSize(source);
          if (source != dest)
-            mvc((uword)size,source,dest);
+            mvc((uword)size, source, dest);
          dest += size;
          }
-      source += size;
-      }
 
    /*
     * dest is the location of the next free block.  Now that compaction
-    *  is complete, point blkfree to that location.
+    *  is complete, point the free pointer to that location.
     */
-   blkfree = dest;
+   br->free = dest;
    }
 
 /*
