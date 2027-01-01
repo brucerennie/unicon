@@ -94,6 +94,7 @@
 #define NamedSemaphores
 #define INTMAIN
 #define PROFIL_CHAR_P
+#define NoProfil                        /* the kernel has no profil() call */
 #endif                                  /* MacOS */
 
 #if SUN
@@ -818,13 +819,20 @@ Deliberate Syntax Error
    #define Arrays 1
 #endif                                  /* Arrays */
 
+/*
+ * Adaptive operations in the interpreter; see interp.r.
+ */
+#ifndef NoAdaptiveOps
+   #define AdaptiveOps 1
+#endif                                  /* NoAdaptiveOps */
+
 #if !defined(NoDescriptorDouble) && (WordBits==64)
    #define DescriptorDouble 1
 #endif                                  /* DescriptorDouble */
 
 /*
  * Opt-in: ./configure --enable-unicode, or -DUniconUnicode. On 64-bit
- *  words, -DUqLenBits=n (32 to 62, default 32) in configure's CFLAGS
+ *  words, -DUqLenBits=n (32 to 59, default 32) in configure's CFLAGS
  *  sets the bits kept for a string's byte length; see cpuconf.h.
  */
 
@@ -973,10 +981,10 @@ Deliberate Syntax Error
 #define HAVE_LIBODBC 0
 #endif                                  /* NoODBC */
 
-#ifdef NoProfil
+#if defined(NoProfil) || !UNIX         /* only UNIX has EVInit() start it */
 #undef HAVE_PROFIL
 #define HAVE_PROFIL 0
-#endif                                  /* NoProfil */
+#endif                                  /* NoProfil || !UNIX */
 
 #ifndef HAVE_LIBZ
 #define HAVE_LIBZ 0

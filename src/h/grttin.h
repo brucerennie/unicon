@@ -26,6 +26,18 @@
 #enddef                                 /* LibDcl */
 
 /*
+ * iconc copies the body of a built-in function to each call of it, so
+ * the part that only a tagged string needs is a C function of its own
+ * there (UqBodyPart). In the interpreter it has one caller and is static,
+ * for the C compiler to put back in place.
+ */
+#if COMPILER
+#define UqBodyPart word
+#else                                   /* COMPILER */
+#define UqBodyPart static word
+#endif                                  /* COMPILER */
+
+/*
  * Error exit from non top-level routines. Set tentative values for
  *   error number and error value; these errors will but put in
  *   effect if the run-time error routine is called.
@@ -304,7 +316,7 @@ typedef int jmp_buf;
 #endif                                  /* Messaging */
 
 #if NT
-typedef int HMODULE, WSADATA, WORD, HANDLE, MEMORYSTATUS, DWORD;
+typedef int HMODULE, WSADATA, WORD, HANDLE, MEMORYSTATUS, DWORD, OVERLAPPED;
 typedef int WIN32_FIND_DATAA;
 typedef int STARTUPINFO, PROCESS_INFORMATION, SECURITY_ATTRIBUTES;
 typedef int LPSOCKADDR;
@@ -437,7 +449,7 @@ typedef int va_list, siptr;
    typedef int LONG, SHORT;
 
    #ifdef XWindows
-      typedef int Atom, Time, XSelectionEvent, XErrorEvent, XErrorHandler;
+      typedef int Atom, Time, XSelectionRequestEvent, XErrorEvent, XErrorHandler;
       typedef int XGCValues, XColor, XFontStruct, XWindowAttributes, XEvent;
       typedef int XExposeEvent, XKeyEvent, XButtonEvent, XConfigureEvent;
       typedef int XFocusChangeEvent;
@@ -450,7 +462,7 @@ typedef int va_list, siptr;
    #ifdef MSWindows
       typedef int clock_t, jmp_buf, MINMAXINFO, OSVERSIONINFO, BOOL_CALLBACK;
       typedef int int_PASCAL, LRESULT_CALLBACK, MSG, BYTE, WORD;
-      typedef int HINSTANCE, HGLOBAL, HPEN, HBRUSH, HRGN;
+      typedef int HINSTANCE, HGLOBAL, HPEN, HBRUSH, HRGN, WCHAR;
       typedef int LPSTR, HBITMAP, WNDCLASS, PAINTSTRUCT, POINT, RECT;
       typedef int MONITORINFO;
       typedef int HWND, HDC, UINT, WPARAM, LPARAM, SIZE, LONG_PTR, DWORD_PTR;
