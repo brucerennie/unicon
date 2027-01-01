@@ -597,7 +597,7 @@ int checkOpenConsole( FILE *w, char *s );
    void curveLister     (wbp w, XPoint *thepoints, int n);
    wsp  getactivewindow (void);
    int  getpattern      (wbp w, char *answer);
-   char *getselection   (wbp w, char *buf);
+   char *getselection   (wbp w, int clip, long *n);
    void gotorc          (wbp w,int r,int c);
    void gotoxy          (wbp w, int x, int y);
    void palfree         (void);
@@ -628,8 +628,12 @@ int checkOpenConsole( FILE *w, char *s );
    char *rgbkey         (int p, double r, double g, double b);
 
    int  setrgbmode      (wbp w, char *s);
-   int  setselection    (wbp w, dptr val);
+   int  setselection    (wbp w, dptr val, int clip);
    int  setsize         (wbp w, char *s);
+   char *latin1_utf8    (const char *s, long len, long *n);
+   char *to_latin1      (const char *s, long len, long *n);
+   char *to_utf8        (const char *s, long len, long *n);
+   int  udraw_ascii     (const char *s, int n);
    int  ulcmp           (pointer p1, pointer p2);
    int  wattrib         (wbp w, char *s, long len, dptr answer, char *abuf,
                           int abuflen);
@@ -827,7 +831,12 @@ int checkOpenConsole( FILE *w, char *s );
       void      wflushall               (void);
       void      postcursor              (wbp);
       void      scrubcursor             (wbp);
+      int       utf8width               (wbp w, char *s, int n);
+      void      utf8core                (wbp w, int x, int y, char *s, int n);
 #ifdef HAVE_LIBXFT
+      void      utf8xft                 (wbp w, XftColor *c, int x, int y,
+                                         char *s, int n);
+      int       latin1width             (wbp w, char *s, int n);
       void      xft_init                (void);
       int       setaa                   (wbp w, char *val);
       void      drawstrng               (wbp w, int x, int y, char *str, int slen);
@@ -1229,8 +1238,19 @@ int     uq_pad          (dptr s1, dptr s2, word a, word b, word n,
                            dptr result);
 void    uq_substr       (dptr s, word from, word cnt, dptr result);
 word    uq_count        (dptr s);
+word    uq_size         (dptr s);
 word    uq_seek_pos     (dptr s, word cp);
+void    uq_section      (dptr s, word cp, word n, dptr d);
 void    uq_seek_note    (dptr s, word cp, word b);
+#if COMPILER
+word    uq_move         (C_integer i, dptr d);
+word    uq_tab          (C_integer i, dptr d);
+word    uq_any          (dptr c, dptr s, dptr i, dptr j, word cnv_i);
+word    uq_many         (dptr c, dptr s, dptr i, dptr j, word cnv_i);
+#endif                                  /* COMPILER */
+word    uq_seek_next    (dptr s, word cp, word n, word start);
+void    uq_sec_note     (dptr s, word b, word len, word n);
+word    uq_sec_count    (dptr s, word b, word len);
 void    uq_tvlen        (dptr tv, word n);
 #endif                                  /* UniconUnicode */
 int     order           (dptr dp, int sortType);
