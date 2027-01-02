@@ -9,7 +9,7 @@ SKIP=
 UCFEAT := $(shell $(UC) -features 2>/dev/null)
 ifneq ($(UCFEAT),)
 ifeq ($(findstring pseudo terminals,$(UCFEAT)),)
-SKIP += pty_uni ptyend ttyraw
+SKIP += pty_uni ptyend ttyraw selectcmd
 else
 ifeq ($(findstring multiple programs,$(UCFEAT)),)
 SKIP += pty_uni
@@ -19,14 +19,14 @@ endif
 ifeq ($(findstring secure shell,$(UCFEAT)),)
 SKIP += ssh
 endif
-# msghttp, msgpost, msgchunk, msgnohost, msgpop and msgsmtp need the
-# "messaging" feature (open() mode "m"), and msgpop and msgsmtp run their
-# servers in a thread.
+# badport, msghttp, msgpost, msgchunk, msgearly, msgnohost, msgpop and msgsmtp
+# need the "messaging" feature (open() mode "m"), and msgearly, msgpop and
+# msgsmtp run their servers in a thread.
 ifeq ($(findstring messaging,$(UCFEAT)),)
-SKIP += msghttp msgpost msgchunk msgnohost msgpop msgsmtp
+SKIP += badport msghttp msgpost msgchunk msgearly msgnohost msgpop msgsmtp
 else
 ifeq ($(findstring concurrent threads,$(UCFEAT)),)
-SKIP += msgpop msgsmtp
+SKIP += msgearly msgpop msgsmtp
 endif
 endif
 endif
@@ -40,6 +40,13 @@ ssh: TEST_ENV := STRSIZE=100000
 # system() converts more arguments than this has room for.
 sysargs: TEST_ENV := STRSIZE=30000
 
+# The string region of recgc fills up every few hundred records.
+recgc: TEST_ENV := BLKSIZE=4000000 STRSIZE=100000
+rusagegc: TEST_ENV := BLKSIZE=333333
+
+# startpath is about running icode, and a compiled program has none.
+CSKIP=startpath
+
 IGNORE=
 
 # Windows (WINSKIP): review case-by-case — many are skipped only because the NT runtime
@@ -47,6 +54,7 @@ IGNORE=
 #
 #   pty_uni     Needs PTY + multitasking (SKIP above already); not Windows-specific only.
 #   ptyend      The NT pty runs a command with CreateProcess, not on a pty.
+#   modestr     Windows files have no permissions for the group or others.
 #   ttyraw      Runs itself on a pty, and stty to see the terminal's mode.
 #   execprof    Runs /bin/sh after exec() to check the Unix profiling timer.
 #   tcp, udp    Use fork() for client/server; need fork on NT or rewrite with threads/one process.
@@ -71,7 +79,7 @@ IGNORE=
 #   sockreuse   Checks the UNIX listener defaults (reuseaddr=yes) and the
 #               UNIX text of EADDRINUSE.
 #
-WINSKIP=pty_uni ptyend ttyraw execprof tcp wait fork fdup filepair kill pipe-select select udp uxsocket rusage pktinfo sockline sockreads iconxbeside trapsig trapedge selectsig sockreuse crypt sysshell sysargs
+WINSKIP=pty_uni ptyend ttyraw execprof tcp wait fork fdup filepair kill pipe-select select udp uxsocket rusage rusagegc pktinfo sockline sockreads iconxbeside trapsig trapedge selectsig sockreuse crypt sysshell sysargs modestr
 
 BSDSKIP=pty_uni
 
